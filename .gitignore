@@ -1,0 +1,16 @@
+# Local build artifacts and upstream checkout
+firefox-src/
+objdir-frontend/
+.mozbuild/
+.gradle/
+.android/
+dist/
+mozconfig
+
+# Never commit signing keys or secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+secrets.*

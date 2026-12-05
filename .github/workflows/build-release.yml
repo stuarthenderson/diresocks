@@ -1,0 +1,383 @@
+name: Build DireSocks Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Optional upstream Firefox commit/tag override (defaults to upstream.env)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Publish a GitHub Release (requires signing secrets and release_tag)"
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: "Release tag name when publish_release is checked (e.g. v161.0.1-1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: Build arm64-v8a Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+      GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
+      ANDROID_HOME: ${{ github.workspace }}/.mozbuild/android-sdk-linux
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/.mozbuild/android-sdk-linux
+      ANDROID_USER_HOME: ${{ github.workspace }}/.android
+      MOZCONFIG: ${{ github.workspace }}/mozconfig
+      MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE: pip
+
+    steps:
+      - name: Checkout DireSocks repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          echo "=== Disk before cleanup ==="
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost
+          echo "=== Disk after cleanup ==="
+          df -h /
+
+      - name: Install system build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            libtinfo6 \
+            pkg-config \
+            python3 \
+            python3-dev \
+            python3-pip \
+            python3-venv \
+            unzip \
+            xz-utils \
+            zip
+
+      - name: Resolve upstream Firefox target and release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          source upstream.env
+
+          TARGET_REF="${{ inputs.upstream_ref }}"
+          if [[ -z "$TARGET_REF" ]]; then
+            TARGET_REF="$UPSTREAM_COMMIT"
+          fi
+
+          SHOULD_PUBLISH="false"
+          RELEASE_TAG=""
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            SHOULD_PUBLISH="true"
+            RELEASE_TAG="${{ github.ref_name }}"
+          elif [[ "${{ inputs.publish_release }}" == "true" ]]; then
+            SHOULD_PUBLISH="true"
+            RELEASE_TAG="${{ inputs.release_tag }}"
+            if [[ -z "$RELEASE_TAG" ]]; then
+              echo "::error::release_tag is required when publish_release is true."
+              exit 1
+            fi
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            VERSION_LABEL="${RELEASE_TAG#v}"
+          else
+            VERSION_LABEL="${UPSTREAM_VERSION}-${GITHUB_RUN_NUMBER}"
+          fi
+
+          {
+            echo "upstream_repo=$UPSTREAM_REPO"
+            echo "upstream_branch=$UPSTREAM_BRANCH"
+            echo "target_ref=$TARGET_REF"
+            echo "upstream_version=$UPSTREAM_VERSION"
+            echo "version_label=$VERSION_LABEL"
+            echo "should_publish=$SHOULD_PUBLISH"
+            echo "release_tag=$RELEASE_TAG"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Target upstream ref: $TARGET_REF (Firefox $UPSTREAM_VERSION)"
+          echo "Build label: $VERSION_LABEL (publish=$SHOULD_PUBLISH, tag=$RELEASE_TAG)"
+
+      - name: Validate signing secrets for release publishing
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=()
+          [[ -z "$KEYSTORE_BASE64" ]] && missing+=("KEYSTORE_BASE64")
+          [[ -z "$KEYSTORE_PASSWORD" ]] && missing+=("KEYSTORE_PASSWORD")
+          [[ -z "$KEY_ALIAS" ]] && missing+=("KEY_ALIAS")
+          [[ -z "$KEY_PASSWORD" ]] && missing+=("KEY_PASSWORD")
+          if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "::error::Cannot publish a GitHub Release without signing secrets: ${missing[*]}"
+            echo "Configure these Repository Secrets in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Blobless clone upstream Firefox
+        run: |
+          set -euo pipefail
+          git clone \
+            --filter=blob:none \
+            --branch "${{ steps.meta.outputs.upstream_branch }}" \
+            --single-branch \
+            "${{ steps.meta.outputs.upstream_repo }}" \
+            firefox-src
+
+          cd firefox-src
+          if ! git cat-file -e "${{ steps.meta.outputs.target_ref }}^{commit}" 2>/dev/null; then
+            git fetch --filter=blob:none origin "${{ steps.meta.outputs.target_ref }}"
+            git checkout FETCH_HEAD
+          else
+            git checkout "${{ steps.meta.outputs.target_ref }}"
+          fi
+          git rev-parse HEAD
+
+      - name: Apply DireSocks patch series
+        run: |
+          set -euo pipefail
+          cd firefox-src
+          git config user.name "DireSocks CI"
+          git config user.email "ci@diresocks.invalid"
+          git am --3way ../patches/*.patch
+          git log --oneline -n 6
+
+      - name: Cache .mozbuild (Android SDK, JDK, Node, mach venvs)
+        id: cache-mozbuild
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.mozbuild
+          key: mozbuild-${{ runner.os }}-${{ hashFiles('firefox-src/python/mozboot/mozboot/android.py', 'upstream.env') }}
+          restore-keys: |
+            mozbuild-${{ runner.os }}-
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.gradle/caches
+            ${{ github.workspace }}/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('firefox-src/gradle/libs.versions.toml', 'firefox-src/mobile/android/fenix/app/build.gradle') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Bootstrap Android Artifact Mode prerequisites
+        run: |
+          set -euo pipefail
+          mkdir -p "$MOZBUILD_STATE_PATH" "$GRADLE_USER_HOME" "$ANDROID_USER_HOME"
+          cd firefox-src
+          ./mach --no-interactive bootstrap \
+            --application-choice=mobile_android_artifact_mode \
+            --no-system-changes \
+            --no-agentic-tools
+
+      - name: Configure mozconfig, JDK, and Gradle properties
+        run: |
+          set -euo pipefail
+          cat > "$MOZCONFIG" <<EOF
+          ac_add_options --enable-project=mobile/android
+          ac_add_options --enable-artifact-builds
+          ac_add_options --target=aarch64
+          mk_add_options MOZ_OBJDIR=${{ github.workspace }}/objdir-frontend
+          EOF
+
+          JDK_DIR="$(find "$MOZBUILD_STATE_PATH/jdk" -maxdepth 2 -type d -name 'jdk-*' | sort | tail -n 1)"
+          if [[ -n "$JDK_DIR" && -x "$JDK_DIR/bin/java" ]]; then
+            echo "JAVA_HOME=$JDK_DIR" >> "$GITHUB_ENV"
+            echo "$JDK_DIR/bin" >> "$GITHUB_PATH"
+          else
+            JDK_DIR="$JAVA_HOME"
+          fi
+
+          cat > "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.java.installations.paths=$JDK_DIR
+          org.gradle.jvmargs=-Xmx6g -Xms1g -XX:MaxMetaspaceSize=1536m -XX:+UseG1GC -XX:ReservedCodeCacheSize=512m
+          kotlin.daemon.jvmargs=-Xmx4g -Xms512m -XX:+UseG1GC
+          org.gradle.daemon=true
+          org.gradle.workers.max=2
+          EOF
+
+          echo "Using JAVA_HOME=$JDK_DIR"
+          "$JDK_DIR/bin/java" -version
+
+      - name: Run mach artifact build
+        run: |
+          set -euo pipefail
+          cd firefox-src
+          ./mach build
+
+      - name: Run Quick Dial unit tests
+        run: |
+          set -euo pipefail
+          cd firefox-src
+          ./mach gradle fenix:testDebugUnitTest \
+            --tests "org.mozilla.fenix.home.quickdial.QuickDialStorageTest"
+
+      - name: Build unsigned arm64-v8a Release APK
+        run: |
+          set -euo pipefail
+          cd firefox-src
+          # Free memory from the debug test daemon before R8 release minification
+          ./mach gradle --stop || true
+          pkill -f '[K]otlinCompileDaemon' 2>/dev/null || true
+          ./mach gradle fenix:assembleRelease \
+            -PdisableDebugSigning \
+            -x lintVitalRelease
+
+      - name: Align, sign, and verify Release APK
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APK_DIR="${{ github.workspace }}/objdir-frontend/gradle/build/mobile/android/fenix/app/outputs/apk/release"
+          RAW_APK="$APK_DIR/fenix-arm64-v8a-release-unsigned.apk"
+          if [[ ! -f "$RAW_APK" ]]; then
+            RAW_APK="$APK_DIR/fenix-arm64-v8a-release.apk"
+          fi
+          if [[ ! -f "$RAW_APK" ]]; then
+            echo "::error::Built arm64-v8a release APK not found in $APK_DIR"
+            ls -la "$APK_DIR" || true
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          mkdir -p dist
+          ALIGNED_APK="$RUNNER_TEMP/diresocks-aligned.apk"
+          if "$ZIPALIGN" -c -p 4 "$RAW_APK" >/dev/null 2>&1; then
+            cp "$RAW_APK" "$ALIGNED_APK"
+          else
+            "$ZIPALIGN" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          cleanup() {
+            rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+          }
+          trap cleanup EXIT
+
+          VERSION_LABEL="${{ steps.meta.outputs.version_label }}"
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_PATH"
+            APK_NAME="DireSocks-${VERSION_LABEL}-arm64-v8a.apk"
+            SIGN_MODE="release"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD \
+              --key-pass env:KEY_PASSWORD \
+              --out "dist/$APK_NAME" \
+              "$ALIGNED_APK"
+          else
+            echo "::warning::Signing secrets not configured; signing with an ephemeral test key for artifact testing only."
+            APK_NAME="DireSocks-${VERSION_LABEL}-arm64-v8a-test-signed.apk"
+            SIGN_MODE="ephemeral-test"
+            TEMP_PASS="diresocks-ephemeral"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -alias diresocks-test \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 30 \
+              -dname "CN=DireSocks Test, O=DireSocks"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias diresocks-test \
+              --ks-pass "pass:$TEMP_PASS" \
+              --key-pass "pass:$TEMP_PASS" \
+              --out "dist/$APK_NAME" \
+              "$ALIGNED_APK"
+          fi
+
+          "$APKSIGNER" verify --verbose "dist/$APK_NAME"
+          (cd dist && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+          BADGING="$("$AAPT2" dump badging "dist/$APK_NAME" | grep -E '^(package:|application-label:|launchable-activity:)')"
+          echo "$BADGING"
+
+          {
+            echo "apk_name=$APK_NAME"
+            echo "sign_mode=$SIGN_MODE"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### DireSocks Release Build Summary"
+            echo "- **APK:** \`$APK_NAME\`"
+            echo "- **Signing:** \`$SIGN_MODE\`"
+            echo "- **Upstream Firefox:** \`${{ steps.meta.outputs.upstream_version }}\` (\`${{ steps.meta.outputs.target_ref }}\`)"
+            echo ""
+            echo '```text'
+            echo "$BADGING"
+            echo '```'
+            echo ""
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DireSocks-${{ steps.meta.outputs.version_label }}-arm64-v8a
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: DireSocks ${{ steps.meta.outputs.release_tag }}
+          body: |
+            ## DireSocks ${{ steps.meta.outputs.release_tag }} (`arm64-v8a`)
+
+            Unofficial Android browser build based on open-source Firefox for Android (Fenix) `${{ steps.meta.outputs.upstream_version }}` (`${{ steps.meta.outputs.target_ref }}`), featuring **Quick Dial Mode** and **Fix Homepage Behaviour**.
+
+            ### Downloads
+            - `${{ steps.sign.outputs.apk_name }}` — Signed Release APK for 64-bit ARM Android devices (`arm64-v8a`)
+            - `SHA256SUMS.txt` — SHA-256 verification checksum
+
+            ---
+            *DireSocks is an independent MPL-2.0 derivative of Mozilla Firefox for Android source code and is not affiliated with or endorsed by Mozilla.*
+          files: |
+            dist/${{ steps.sign.outputs.apk_name }}
+            dist/SHA256SUMS.txt

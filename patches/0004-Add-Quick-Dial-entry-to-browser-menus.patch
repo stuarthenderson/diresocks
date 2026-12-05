@@ -1,0 +1,394 @@
+From bdae21e53a761d067884b3ded0a8531ee7d981e0 Mon Sep 17 00:00:00 2001
+From: Stuart Henderson <app@henderson.scot>
+Date: Tue, 1 Dec 2026 18:00:12 +0000
+Subject: [PATCH 4/5] Add Quick Dial entry to browser menus
+
+---
+ .../components/menu/MenuDialogFragment.kt     |  44 ++++++
+ .../fenix/components/menu/MenuFragment.kt     |   1 +
+ .../menu/MenuItemProvidersFactory.kt          |  15 ++
+ .../fenix/components/menu/compose/MainMenu.kt |  29 ++++
+ .../configuration/BrowserMenuConfiguration.kt |   2 +
+ .../menu/configuration/FenixMenuItem.kt       |   3 +
+ .../quickdial/QuickDialMenuItemProvider.kt    | 128 ++++++++++++++++++
+ .../main/res/values/quick_dial_strings.xml    |   4 +
+ 8 files changed, 226 insertions(+)
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialMenuItemProvider.kt
+
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
+index cf262ac0142c..30678ce08be8 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
+@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.shape.CornerSize
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.SnackbarHostState
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+@@ -78,10 +79,13 @@ import mozilla.components.support.utils.ext.top
+ import mozilla.telemetry.glean.private.NoExtras
+ import org.mozilla.fenix.GleanMetrics.Events
+ import org.mozilla.fenix.GleanMetrics.Vpn
++import org.mozilla.fenix.NavGraphDirections
+ import org.mozilla.fenix.R
+ import org.mozilla.fenix.addons.pendingExtensionUpdateNames
+ import org.mozilla.fenix.components.Components
++import org.mozilla.fenix.components.appstate.AppAction
+ import org.mozilla.fenix.components.appstate.SupportedMenuNotifications
++import org.mozilla.fenix.home.quickdial.QuickDialItem
+ import org.mozilla.fenix.components.components
+ import org.mozilla.fenix.components.menu.compose.Addons
+ import org.mozilla.fenix.components.menu.compose.CustomTabAddons
+@@ -540,6 +544,17 @@ class MenuDialogFragment : BottomSheetDialogFragment() {
+                             }
+                                 .collectAsState(initial = false)
+ 
++                            var currentQuickDial by remember { mutableStateOf<QuickDialItem?>(null) }
++                            val selectedTabUrl = selectedTab?.content?.url
++                            LaunchedEffect(settings.quickDialModeEnabled, selectedTabUrl) {
++                                currentQuickDial =
++                                    if (settings.quickDialModeEnabled && selectedTabUrl != null) {
++                                        components.core.quickDialStorage.findByUrl(selectedTabUrl)
++                                    } else {
++                                        null
++                                    }
++                            }
++
+                             MainMenu(
+                                 accessPoint = args.accesspoint,
+                                 account = account,
+@@ -589,6 +604,35 @@ class MenuDialogFragment : BottomSheetDialogFragment() {
+                                 onEditBookmarkButtonClick = {
+                                     menuStore.dispatch(MenuAction.Navigate.EditBookmark())
+                                 },
++                                showQuickDial = settings.quickDialModeEnabled && selectedTabUrl != null,
++                                isInQuickDial = currentQuickDial != null,
++                                onAddQuickDialMenuClick = {
++                                    val tab = selectedTab
++                                    val url = tab?.content?.url
++                                    if (url != null) {
++                                        val title = tab.content.title.ifBlank { url }
++                                        val addedMessage = getString(R.string.quick_dial_added_snackbar)
++                                        components.applicationScope.launch {
++                                            components.core.quickDialStorage.addQuickDial(
++                                                title = title,
++                                                url = url,
++                                            )
++                                        }
++                                        appStore.dispatch(
++                                            AppAction.SnackbarAction.ShowSnackbar(title = addedMessage)
++                                        )
++                                        dismissAllowingStateLoss()
++                                    }
++                                },
++                                onEditQuickDialMenuClick = {
++                                    currentQuickDial?.let { item ->
++                                        findNavController().navigate(
++                                            NavGraphDirections.actionGlobalQuickDialEditFragment(
++                                                guidToEdit = item.guid,
++                                            )
++                                        )
++                                    }
++                                },
+                                 onSwitchToDesktopSiteMenuClick = {
+                                     if (isDesktopMode) {
+                                         menuStore.dispatch(MenuAction.RequestMobileSite)
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
+index a8d44984c86b..41cccbf46daf 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
+@@ -385,6 +385,7 @@ class MenuFragment : BottomSheetDialogFragment() {
+             setAsDefaultBrowserDelegate = activity::openSetDefaultBrowserOption,
+             menuViewScope = viewLifecycleOwner.lifecycle.coroutineScope,
+             applicationScope = components.applicationScope,
++            quickDialStorage = components.core.quickDialStorage,
+         )
+     }
+ 
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuItemProvidersFactory.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuItemProvidersFactory.kt
+index 7428761e78f6..3e27a3b34224 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuItemProvidersFactory.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuItemProvidersFactory.kt
+@@ -42,6 +42,8 @@ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem
+ import org.mozilla.fenix.customtabs.CustomTabAppMenuItemProvider
+ import org.mozilla.fenix.downloads.DownloadsMenuItemProvider
+ import org.mozilla.fenix.home.CustomizeHomepageMenuItemProvider
++import org.mozilla.fenix.home.quickdial.QuickDialMenuItemProvider
++import org.mozilla.fenix.home.quickdial.QuickDialStorage
+ import org.mozilla.fenix.home.topsites.ShortcutMenuItemProvider
+ import org.mozilla.fenix.ipprotection.VpnMenuItemProvider
+ import org.mozilla.fenix.library.history.HistoryMenuItemProvider
+@@ -94,6 +96,7 @@ class MenuItemProvidersFactory(
+     private val setAsDefaultBrowserDelegate: () -> Unit,
+     private val menuViewScope: CoroutineScope,
+     private val applicationScope: CoroutineScope,
++    private val quickDialStorage: QuickDialStorage = QuickDialStorage(bookmarksStorage),
+ ) {
+ 
+     /** Build a [MenuItemProvider] for the given [FenixMenuItem]. */
+@@ -133,6 +136,18 @@ class MenuItemProvidersFactory(
+                     applicationScope = applicationScope,
+                 )
+ 
++            FenixMenuItem.QuickDial ->
++                QuickDialMenuItemProvider(
++                    context = context,
++                    browserStore = browserStore,
++                    target = target,
++                    quickDialStorage = quickDialStorage,
++                    settings = settings,
++                    appStore = appStore,
++                    scope = menuViewScope,
++                    applicationScope = applicationScope,
++                )
++
+             FenixMenuItem.FindInPage ->
+                 FindInPageMenuItemProvider(
+                     appStore = appStore,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
+index 7c21920b7090..fcb1e5822a4d 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
+@@ -159,6 +159,10 @@ fun MainMenu(
+     onCustomizeHomepageButtonClick: () -> Unit,
+     onBookmarkPageMenuClick: () -> Unit,
+     onEditBookmarkButtonClick: () -> Unit,
++    showQuickDial: Boolean = false,
++    isInQuickDial: Boolean = false,
++    onAddQuickDialMenuClick: () -> Unit = {},
++    onEditQuickDialMenuClick: () -> Unit = {},
+     onSwitchToDesktopSiteMenuClick: () -> Unit,
+     onFindInPageMenuClick: () -> Unit,
+     onBannerClick: () -> Unit,
+@@ -302,6 +306,10 @@ fun MainMenu(
+                 onExtensionsMenuClick = onExtensionsMenuClick,
+                 onBookmarkPageMenuClick = onBookmarkPageMenuClick,
+                 onEditBookmarkButtonClick = onEditBookmarkButtonClick,
++                showQuickDial = showQuickDial,
++                isInQuickDial = isInQuickDial,
++                onAddQuickDialMenuClick = onAddQuickDialMenuClick,
++                onEditQuickDialMenuClick = onEditQuickDialMenuClick,
+                 onSwitchToDesktopSiteMenuClick = onSwitchToDesktopSiteMenuClick,
+                 onFindInPageMenuClick = onFindInPageMenuClick,
+                 onMoreMenuClick = onMoreMenuClick,
+@@ -380,6 +388,10 @@ private fun ToolsAndActionsMenuGroup(
+     onExtensionsMenuClick: () -> Unit,
+     onBookmarkPageMenuClick: () -> Unit,
+     onEditBookmarkButtonClick: () -> Unit,
++    showQuickDial: Boolean = false,
++    isInQuickDial: Boolean = false,
++    onAddQuickDialMenuClick: () -> Unit = {},
++    onEditQuickDialMenuClick: () -> Unit = {},
+     onSwitchToDesktopSiteMenuClick: () -> Unit,
+     onFindInPageMenuClick: () -> Unit,
+     onMoreMenuClick: () -> Unit,
+@@ -416,6 +428,23 @@ private fun ToolsAndActionsMenuGroup(
+             )
+         }
+ 
++        if (showQuickDial) {
++            if (isInQuickDial) {
++                MenuItem(
++                    label = stringResource(id = R.string.browser_menu_edit_quick_dial),
++                    beforeIconPainter = painterResource(id = iconsR.drawable.mozac_ic_edit_24),
++                    state = MenuItemState.ACTIVE,
++                    onClick = onEditQuickDialMenuClick,
++                )
++            } else {
++                MenuItem(
++                    label = stringResource(id = R.string.browser_menu_add_quick_dial),
++                    beforeIconPainter = painterResource(id = iconsR.drawable.mozac_ic_grid_add_24),
++                    onClick = onAddQuickDialMenuClick,
++                )
++            }
++        }
++
+         MenuItem(
+             label = stringResource(id = R.string.browser_menu_find_in_page),
+             beforeIconPainter = painterResource(id = iconsR.drawable.mozac_ic_search_24),
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/BrowserMenuConfiguration.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/BrowserMenuConfiguration.kt
+index fa2f389c7687..83054fd8be9a 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/BrowserMenuConfiguration.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/BrowserMenuConfiguration.kt
+@@ -10,6 +10,7 @@ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.AddToHomeSc
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Back
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Bookmark
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Bookmarks
++import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.QuickDial
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.CustomizeReaderView
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.DesktopSite
+ import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Downloads
+@@ -132,6 +133,7 @@ object BrowserMenuConfiguration {
+                     items =
+                         listOf(
+                             Bookmark,
++                            QuickDial,
+                             FindInPage,
+                             DesktopSite,
+                             Extensions,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/FenixMenuItem.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/FenixMenuItem.kt
+index 49e88648395c..98b69d1cee89 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/FenixMenuItem.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/configuration/FenixMenuItem.kt
+@@ -25,6 +25,9 @@ sealed interface FenixMenuItem {
+     /** A menu item allowing to bookmark the current page, or to edit the bookmark it already has. */
+     data object Bookmark : FenixMenuItem
+ 
++    /** A menu item allowing to add the current page to Quick Dial, or edit it if already added. */
++    data object QuickDial : FenixMenuItem
++
+     /** A menu item expanding to the user's extensions, or to a list of recommended ones. */
+     data object Extensions : FenixMenuItem
+ 
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialMenuItemProvider.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialMenuItemProvider.kt
+new file mode 100644
+index 000000000000..bffa546f2c3d
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialMenuItemProvider.kt
+@@ -0,0 +1,128 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import android.content.Context
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.async
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.launch
++import mozilla.components.browser.state.store.BrowserStore
++import mozilla.components.compose.base.text.Text
++import mozilla.components.compose.menu.data.MenuItem
++import mozilla.components.compose.menu.data.MenuItemTitle
++import mozilla.components.compose.menu.data.StandardMenuItem
++import mozilla.components.compose.menu.store.MenuEvent
++import mozilla.components.compose.menu.ui.MenuItemIconRes
++import mozilla.components.compose.menu.ui.MenuItemState
++import mozilla.components.ui.icons.R as iconsR
++import org.mozilla.fenix.NavGraphDirections
++import org.mozilla.fenix.R
++import org.mozilla.fenix.components.AppStore
++import org.mozilla.fenix.components.appstate.AppAction
++import org.mozilla.fenix.components.menu.MenuHost
++import org.mozilla.fenix.components.menu.MenuItemProvider
++import org.mozilla.fenix.components.menu.MenuTarget
++import org.mozilla.fenix.components.menu.middleware.getTabUrl
++import org.mozilla.fenix.utils.Settings
++
++private sealed interface QuickDialMenuEvent : MenuEvent {
++    data object AddQuickDial : QuickDialMenuEvent
++    data class EditQuickDial(val guidToEdit: String) : QuickDialMenuEvent
++}
++
++/**
++ * [MenuItemProvider] for the browser menu item right below "Bookmark page" allowing the user to
++ * add the current page to Quick Dial, or edit it if it is already in Quick Dial.
++ * Shown only when Quick Dial Mode is enabled.
++ */
++class QuickDialMenuItemProvider(
++    private val context: Context,
++    private val browserStore: BrowserStore,
++    private val target: MenuTarget,
++    private val quickDialStorage: QuickDialStorage,
++    private val settings: Settings,
++    private val appStore: AppStore,
++    private val scope: CoroutineScope,
++    private val applicationScope: CoroutineScope,
++) : MenuItemProvider {
++
++    private val mutableItems =
++        MutableStateFlow<List<MenuItem>>(
++            if (!settings.quickDialModeEnabled) {
++                emptyList()
++            } else if (target == MenuTarget.CustomizeMenu) {
++                listOf(DEFAULT_MENU_ITEM)
++            } else if (target.browserSessionFrom(browserStore.state) != null) {
++                listOf(DEFAULT_MENU_ITEM.copy(onClickEvent = QuickDialMenuEvent.AddQuickDial))
++            } else {
++                emptyList()
++            }
++        )
++
++    override val itemsFlow: StateFlow<List<MenuItem>> = mutableItems.asStateFlow()
++
++    init {
++        if (settings.quickDialModeEnabled && target != MenuTarget.CustomizeMenu) {
++            val url = target.browserSessionFrom(browserStore.state)?.getTabUrl()
++            val storage = quickDialStorage
++            val itemsFlowRef = mutableItems
++            if (url != null) {
++                applicationScope.launch {
++                    val existing = storage.findByUrl(url) ?: return@launch
++                    itemsFlowRef.value = listOf(editQuickDialItem(existing.guid))
++                }
++            }
++        }
++    }
++
++    override fun handles(event: MenuEvent): Boolean = event is QuickDialMenuEvent
++
++    override fun onEvent(event: MenuEvent, menu: MenuHost) {
++        when (event) {
++            QuickDialMenuEvent.AddQuickDial -> addCurrentPageToQuickDial(menu)
++            is QuickDialMenuEvent.EditQuickDial -> {
++                menu.navigate(
++                    NavGraphDirections.actionGlobalQuickDialEditFragment(
++                        guidToEdit = event.guidToEdit,
++                    )
++                )
++            }
++            else -> Unit
++        }
++    }
++
++    private fun addCurrentPageToQuickDial(menu: MenuHost) {
++        val tab = target.browserSessionFrom(browserStore.state) ?: return
++        val url = tab.getTabUrl() ?: return
++        val title = tab.content.title.ifBlank { url }
++        val storage = quickDialStorage
++        val addedMessage = context.getString(R.string.quick_dial_added_snackbar)
++
++        scope.launch {
++            applicationScope.async { storage.addQuickDial(title = title, url = url) }.await()
++            appStore.dispatch(AppAction.SnackbarAction.ShowSnackbar(title = addedMessage))
++            menu.dismiss()
++        }
++    }
++
++    companion object {
++        private val DEFAULT_MENU_ITEM =
++            StandardMenuItem(
++                title = MenuItemTitle(Text.Resource(R.string.browser_menu_add_quick_dial)),
++                icon = MenuItemIconRes(iconsR.drawable.mozac_ic_grid_add_24),
++            )
++    }
++}
++
++private fun editQuickDialItem(guidToEdit: String) =
++    StandardMenuItem(
++        title = MenuItemTitle(Text.Resource(R.string.browser_menu_edit_quick_dial)),
++        icon = MenuItemIconRes(iconsR.drawable.mozac_ic_edit_24),
++        onClickEvent = QuickDialMenuEvent.EditQuickDial(guidToEdit = guidToEdit),
++        state = MenuItemState.ACTIVE,
++    )
+diff --git a/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+index 6e301873db50..06aa6fffcd8e 100644
+--- a/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
++++ b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+@@ -46,4 +46,8 @@
+     <string name="quick_dial_delete">Delete</string>
+     <string name="quick_dial_back_content_description">Navigate up</string>
+ 
++    <!-- Browser menu -->
++    <string name="browser_menu_add_quick_dial">Add Quick Dial</string>
++    <string name="browser_menu_edit_quick_dial">Edit Quick Dial</string>
++    <string name="quick_dial_added_snackbar">Added to Quick Dial</string>
+ </resources>
+-- 
+2.53.0
+

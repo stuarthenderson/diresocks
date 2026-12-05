@@ -1,0 +1,517 @@
+From 47fcc893415b7e03a29314784fd5d01505ed986f Mon Sep 17 00:00:00 2001
+From: Stuart Henderson <app@henderson.scot>
+Date: Tue, 1 Dec 2026 17:56:52 +0000
+Subject: [PATCH 2/5] Add QuickDialStorage backed by synced bookmarks
+
+---
+ .../java/org/mozilla/fenix/components/Core.kt |   4 +
+ .../fenix/home/quickdial/QuickDialItem.kt     |  20 ++
+ .../fenix/home/quickdial/QuickDialStorage.kt  | 214 ++++++++++++++++
+ .../home/quickdial/QuickDialStorageTest.kt    | 232 ++++++++++++++++++
+ 4 files changed, 470 insertions(+)
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialItem.kt
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialStorage.kt
+ create mode 100644 mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
+
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+index f41f6dcd029d..3fb96c265d1b 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+@@ -565,6 +565,10 @@ class Core(
+     val bookmarksStorage: PlacesBookmarksStorage
+         get() = lazyBookmarksStorage.value
+ 
++    val quickDialStorage by lazy {
++        org.mozilla.fenix.home.quickdial.QuickDialStorage(bookmarksStorage)
++    }
++
+     val passwordsStorage: SyncableLoginsStorage
+         get() = lazyPasswordsStorage.value
+ 
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialItem.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialItem.kt
+new file mode 100644
+index 000000000000..a631d4565e49
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialItem.kt
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++/**
++ * Represents a single Quick Dial entry backed by a synced bookmark inside the "Quick Dial" folder.
++ *
++ * @property guid Unique Places bookmark GUID.
++ * @property title Display title for the Quick Dial tile.
++ * @property url Destination URL opened when the tile is tapped.
++ * @property position Native 0-based position of this bookmark inside the Quick Dial folder.
++ */
++data class QuickDialItem(
++    val guid: String,
++    val title: String,
++    val url: String,
++    val position: Int,
++)
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialStorage.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialStorage.kt
+new file mode 100644
+index 000000000000..923323c5ffa7
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialStorage.kt
+@@ -0,0 +1,214 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import mozilla.appservices.places.BookmarkRoot
++import mozilla.components.concept.storage.BookmarkInfo
++import mozilla.components.concept.storage.BookmarkNode
++import mozilla.components.concept.storage.BookmarkNodeType
++import mozilla.components.concept.storage.BookmarksStorage
++
++/**
++ * Storage wrapper for Quick Dial items backed by a dedicated synced bookmark folder ("Quick Dial")
++ * under Mobile Bookmarks. Ordering uses Places' native synced bookmark `position`.
++ */
++class QuickDialStorage(
++    private val bookmarksStorage: BookmarksStorage,
++    private val parentRootGuid: String = BookmarkRoot.Mobile.id,
++) {
++    private val mutex = Mutex()
++    private val _quickDials = MutableStateFlow<List<QuickDialItem>>(emptyList())
++
++    /** Current ordered list of Quick Dial items. */
++    val quickDials: StateFlow<List<QuickDialItem>> = _quickDials.asStateFlow()
++
++    /**
++     * Reloads Quick Dial items from the synced "Quick Dial" bookmark folder.
++     *
++     * @param createFolderIfMissing When true, creates the "Quick Dial" folder if it does not yet exist.
++     */
++    suspend fun refresh(createFolderIfMissing: Boolean = false): List<QuickDialItem> = mutex.withLock {
++        val folderGuid =
++            if (createFolderIfMissing) {
++                getOrCreateFolderGuidLocked()
++            } else {
++                findFolderGuidLocked()
++            }
++
++        if (folderGuid == null) {
++            _quickDials.value = emptyList()
++            return@withLock emptyList()
++        }
++
++        return@withLock loadItemsLocked(folderGuid)
++    }
++
++    /**
++     * Returns a single [QuickDialItem] by bookmark [guid], or null if not found.
++     */
++    suspend fun getQuickDial(guid: String): QuickDialItem? {
++        val node = bookmarksStorage.getBookmark(guid).getOrNull() ?: return null
++        val url = node.url ?: return null
++        return QuickDialItem(
++            guid = node.guid,
++            title = node.title.orEmpty().ifBlank { url },
++            url = url,
++            position = node.position?.toInt() ?: 0,
++        )
++    }
++
++    /**
++     * Finds the first Quick Dial matching [url] inside the Quick Dial folder, or null if absent.
++     */
++    suspend fun findByUrl(url: String): QuickDialItem? = mutex.withLock {
++        val folderGuid = findFolderGuidLocked() ?: return@withLock null
++        val items = loadItemsLocked(folderGuid)
++        items.firstOrNull { it.url == url }
++    }
++
++    /**
++     * Appends a new Quick Dial bookmark to the synced "Quick Dial" folder and refreshes state.
++     *
++     * @return The new bookmark GUID, or null on failure.
++     */
++    suspend fun addQuickDial(title: String, url: String): String? = mutex.withLock {
++        val folderGuid = getOrCreateFolderGuidLocked() ?: return@withLock null
++        val normalizedTitle = title.trim().ifBlank { url.trim() }
++        val normalizedUrl = url.trim()
++        val newGuid =
++            bookmarksStorage
++                .addItem(
++                    parentGuid = folderGuid,
++                    url = normalizedUrl,
++                    title = normalizedTitle,
++                    position = null,
++                )
++                .getOrNull()
++        loadItemsLocked(folderGuid)
++        newGuid
++    }
++
++    /**
++     * Updates the title and URL of an existing Quick Dial while preserving its synced position.
++     */
++    suspend fun updateQuickDial(guid: String, title: String, url: String): Boolean = mutex.withLock {
++        val existing = bookmarksStorage.getBookmark(guid).getOrNull() ?: return@withLock false
++        val normalizedTitle = title.trim().ifBlank { url.trim() }
++        val normalizedUrl = url.trim()
++        val result =
++            bookmarksStorage.updateNode(
++                guid = guid,
++                info =
++                    BookmarkInfo(
++                        parentGuid = existing.parentGuid,
++                        position = existing.position,
++                        title = normalizedTitle,
++                        url = normalizedUrl,
++                    ),
++            )
++        findFolderGuidLocked()?.let { loadItemsLocked(it) }
++        result.isSuccess
++    }
++
++    /**
++     * Deletes a Quick Dial bookmark by [guid] and refreshes state.
++     */
++    suspend fun deleteQuickDial(guid: String): Boolean = mutex.withLock {
++        val deleted = bookmarksStorage.deleteNode(guid).getOrDefault(false)
++        findFolderGuidLocked()?.let { loadItemsLocked(it) }
++        deleted
++    }
++
++    /**
++     * Reorders the Quick Dial currently at [fromIndex] to [toIndex] and persists the new native
++     * bookmark `position` so the updated order syncs across devices.
++     */
++    suspend fun reorderQuickDial(fromIndex: Int, toIndex: Int): Boolean = mutex.withLock {
++        val folderGuid = findFolderGuidLocked() ?: return@withLock false
++        val current = _quickDials.value.ifEmpty { loadItemsLocked(folderGuid) }
++        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
++            return@withLock fromIndex == toIndex
++        }
++
++        val movedItem = current[fromIndex]
++        val targetPosition = current[toIndex].position.coerceAtLeast(0)
++
++        // Optimistically update in-memory order so the UI stays responsive without flicker.
++        val reordered = current.toMutableList().apply {
++            add(toIndex, removeAt(fromIndex))
++        }
++        _quickDials.value = reordered.mapIndexed { idx, item -> item.copy(position = idx) }
++
++        val result =
++            bookmarksStorage.updateNode(
++                guid = movedItem.guid,
++                info =
++                    BookmarkInfo(
++                        parentGuid = folderGuid,
++                        position = targetPosition.toUInt(),
++                        title = movedItem.title,
++                        url = movedItem.url,
++                    ),
++            )
++        loadItemsLocked(folderGuid)
++        result.isSuccess
++    }
++
++    private suspend fun findFolderGuidLocked(): String? {
++        val rootTree = bookmarksStorage.getTree(parentRootGuid, recursive = false).getOrNull() ?: return null
++        return rootTree.children
++            ?.firstOrNull { child ->
++                child.type == BookmarkNodeType.FOLDER &&
++                    child.title.equals(QUICK_DIAL_FOLDER_TITLE, ignoreCase = true)
++            }
++            ?.guid
++    }
++
++    private suspend fun getOrCreateFolderGuidLocked(): String? {
++        findFolderGuidLocked()?.let { return it }
++        return bookmarksStorage
++            .addFolder(
++                parentGuid = parentRootGuid,
++                title = QUICK_DIAL_FOLDER_TITLE,
++                position = null,
++            )
++            .getOrNull()
++    }
++
++    private suspend fun loadItemsLocked(folderGuid: String): List<QuickDialItem> {
++        val folderTree = bookmarksStorage.getTree(folderGuid, recursive = false).getOrNull()
++        val items = folderTree.toQuickDialItems()
++        _quickDials.value = items
++        return items
++    }
++
++    companion object {
++        const val QUICK_DIAL_FOLDER_TITLE = "Quick Dial"
++    }
++}
++
++private fun BookmarkNode?.toQuickDialItems(): List<QuickDialItem> {
++    if (this == null) return emptyList()
++    return children
++        .orEmpty()
++        .asSequence()
++        .filter { it.type == BookmarkNodeType.ITEM && !it.url.isNullOrBlank() }
++        .sortedBy { it.position ?: UInt.MAX_VALUE }
++        .mapIndexed { index, node ->
++            val url = requireNotNull(node.url)
++            QuickDialItem(
++                guid = node.guid,
++                title = node.title.orEmpty().ifBlank { url },
++                url = url,
++                position = node.position?.toInt() ?: index,
++            )
++        }
++        .toList()
++}
+diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
+new file mode 100644
+index 000000000000..ac1ad2c820ae
+--- /dev/null
++++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
+@@ -0,0 +1,232 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import kotlinx.coroutines.test.runTest
++import mozilla.appservices.places.BookmarkRoot
++import mozilla.components.concept.storage.BookmarkInfo
++import mozilla.components.concept.storage.BookmarkNode
++import mozilla.components.concept.storage.BookmarkNodeType
++import mozilla.components.concept.storage.BookmarksStorage
++import mozilla.components.concept.storage.bookmarks.InsertableBookmarkTreeRoot
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class QuickDialStorageTest {
++
++    @Test
++    fun `GIVEN no Quick Dial folder WHEN adding item THEN folder is created under Mobile Bookmarks and item is stored`() =
++        runTest {
++            val fakeBookmarks = InMemoryBookmarksStorage()
++            val storage = QuickDialStorage(fakeBookmarks)
++
++            val guid = storage.addQuickDial("Mozilla", "https://mozilla.org")
++
++            assertNotNull(guid)
++            val items = storage.quickDials.value
++            assertEquals(1, items.size)
++            assertEquals("Mozilla", items[0].title)
++            assertEquals("https://mozilla.org", items[0].url)
++            assertEquals(0, items[0].position)
++        }
++
++    @Test
++    fun `GIVEN existing Quick Dial folder from sync WHEN refreshing THEN reuses folder without duplicating`() =
++        runTest {
++            val fakeBookmarks = InMemoryBookmarksStorage()
++            val syncedFolderGuid =
++                fakeBookmarks.addFolder(BookmarkRoot.Mobile.id, "Quick Dial", null).getOrThrow()
++            fakeBookmarks.addItem(syncedFolderGuid, "https://a.example", "Site A", 0u)
++            fakeBookmarks.addItem(syncedFolderGuid, "https://b.example", "Site B", 1u)
++
++            val storage = QuickDialStorage(fakeBookmarks)
++            val loaded = storage.refresh(createFolderIfMissing = true)
++
++            assertEquals(listOf("Site A", "Site B"), loaded.map { it.title })
++            val mobileChildren = fakeBookmarks.getTree(BookmarkRoot.Mobile.id).getOrNull()?.children.orEmpty()
++            assertEquals(1, mobileChildren.count { it.type == BookmarkNodeType.FOLDER })
++        }
++
++    @Test
++    fun `GIVEN multiple Quick Dials WHEN reordering THEN native synced bookmark positions update cleanly`() =
++        runTest {
++            val fakeBookmarks = InMemoryBookmarksStorage()
++            val storage = QuickDialStorage(fakeBookmarks)
++
++            storage.addQuickDial("First", "https://1.example")
++            storage.addQuickDial("Second", "https://2.example")
++            storage.addQuickDial("Third", "https://3.example")
++            storage.addQuickDial("Fourth", "https://4.example")
++
++            assertTrue(storage.reorderQuickDial(fromIndex = 0, toIndex = 2))
++            assertEquals(
++                listOf("Second", "Third", "First", "Fourth"),
++                storage.quickDials.value.map { it.title },
++            )
++            assertEquals(listOf(0, 1, 2, 3), storage.quickDials.value.map { it.position })
++
++            assertTrue(storage.reorderQuickDial(fromIndex = 3, toIndex = 0))
++            assertEquals(
++                listOf("Fourth", "Second", "Third", "First"),
++                storage.quickDials.value.map { it.title },
++            )
++        }
++
++    @Test
++    fun `GIVEN Quick Dial item WHEN updating and deleting THEN state and synced bookmarks stay in sync`() =
++        runTest {
++            val fakeBookmarks = InMemoryBookmarksStorage()
++            val storage = QuickDialStorage(fakeBookmarks)
++
++            val guidA = requireNotNull(storage.addQuickDial("Alpha", "https://alpha.example"))
++            val guidB = requireNotNull(storage.addQuickDial("Beta", "https://beta.example"))
++
++            assertTrue(storage.updateQuickDial(guidA, "Alpha Renamed", "https://alpha2.example"))
++            assertEquals("Alpha Renamed", storage.findByUrl("https://alpha2.example")?.title)
++            assertNull(storage.findByUrl("https://alpha.example"))
++            assertEquals(listOf(guidA, guidB), storage.quickDials.value.map { it.guid })
++
++            assertTrue(storage.deleteQuickDial(guidA))
++            assertEquals(listOf(guidB), storage.quickDials.value.map { it.guid })
++        }
++
++}
++
++private class InMemoryBookmarksStorage : BookmarksStorage {
++    private var nextId = 1
++    private val nodes = mutableMapOf<String, MutableNode>()
++
++    private data class MutableNode(
++        val type: BookmarkNodeType,
++        val guid: String,
++        var parentGuid: String?,
++        var title: String?,
++        var url: String?,
++        val childGuids: MutableList<String> = mutableListOf(),
++    )
++
++    init {
++        nodes[BookmarkRoot.Mobile.id] =
++            MutableNode(
++                type = BookmarkNodeType.FOLDER,
++                guid = BookmarkRoot.Mobile.id,
++                parentGuid = BookmarkRoot.Root.id,
++                title = "Mobile Bookmarks",
++                url = null,
++            )
++    }
++
++    private fun toBookmarkNode(guid: String, includeChildren: Boolean): BookmarkNode? {
++        val node = nodes[guid] ?: return null
++        val parent = node.parentGuid?.let { nodes[it] }
++        val position = parent?.childGuids?.indexOf(guid)?.takeIf { it >= 0 }?.toUInt()
++        val children =
++            if (includeChildren && node.type == BookmarkNodeType.FOLDER) {
++                node.childGuids.mapNotNull { toBookmarkNode(it, includeChildren = false) }
++            } else {
++                null
++            }
++        return BookmarkNode(
++            type = node.type,
++            guid = node.guid,
++            parentGuid = node.parentGuid,
++            position = position,
++            title = node.title,
++            url = node.url,
++            dateAdded = 0L,
++            lastModified = 0L,
++            children = children,
++        )
++    }
++
++    override suspend fun getTree(guid: String, recursive: Boolean): Result<BookmarkNode?> =
++        Result.success(toBookmarkNode(guid, includeChildren = true))
++
++    override suspend fun getBookmark(guid: String): Result<BookmarkNode?> =
++        Result.success(toBookmarkNode(guid, includeChildren = false))
++
++    override suspend fun getBookmarksWithUrl(url: String): Result<List<BookmarkNode>> =
++        Result.success(
++            nodes.values.filter { it.url == url }.mapNotNull { toBookmarkNode(it.guid, false) }
++        )
++
++    override suspend fun getRecentBookmarks(limit: Int, maxAge: Long?): Result<List<BookmarkNode>> =
++        Result.success(emptyList())
++
++    override suspend fun searchBookmarks(query: String, limit: Int): Result<List<BookmarkNode>> =
++        Result.success(emptyList())
++
++    override suspend fun addItem(
++        parentGuid: String,
++        url: String,
++        title: String,
++        position: UInt?,
++    ): Result<String> {
++        val parent = nodes[parentGuid] ?: return Result.failure(IllegalArgumentException("Missing parent"))
++        val guid = "item-${nextId++}"
++        nodes[guid] = MutableNode(BookmarkNodeType.ITEM, guid, parentGuid, title, url)
++        val idx = position?.toInt()?.coerceIn(0, parent.childGuids.size) ?: parent.childGuids.size
++        parent.childGuids.add(idx, guid)
++        return Result.success(guid)
++    }
++
++    override suspend fun addFolder(
++        parentGuid: String,
++        title: String,
++        position: UInt?,
++    ): Result<String> {
++        val parent = nodes[parentGuid] ?: return Result.failure(IllegalArgumentException("Missing parent"))
++        val guid = "folder-${nextId++}"
++        nodes[guid] = MutableNode(BookmarkNodeType.FOLDER, guid, parentGuid, title, null)
++        val idx = position?.toInt()?.coerceIn(0, parent.childGuids.size) ?: parent.childGuids.size
++        parent.childGuids.add(idx, guid)
++        return Result.success(guid)
++    }
++
++    override suspend fun addSeparator(parentGuid: String, position: UInt?): Result<String> =
++        Result.failure(UnsupportedOperationException())
++
++    override suspend fun insertTree(tree: InsertableBookmarkTreeRoot): Result<String> =
++        Result.failure(UnsupportedOperationException())
++
++    override suspend fun updateNode(guid: String, info: BookmarkInfo): Result<Unit> {
++        val node = nodes[guid] ?: return Result.failure(IllegalArgumentException("Missing node"))
++        val oldParent = node.parentGuid?.let { nodes[it] }
++        val newParentGuid = info.parentGuid ?: node.parentGuid
++        val newParent = newParentGuid?.let { nodes[it] }
++
++        info.title?.let { node.title = it }
++        info.url?.let { node.url = it }
++
++        if (oldParent != null && newParent != null && (oldParent !== newParent || info.position != null)) {
++            oldParent.childGuids.remove(guid)
++            val targetPos = info.position?.toInt()?.coerceIn(0, newParent.childGuids.size) ?: newParent.childGuids.size
++            newParent.childGuids.add(targetPos, guid)
++            node.parentGuid = newParentGuid
++        }
++        return Result.success(Unit)
++    }
++
++    override suspend fun deleteNode(guid: String): Result<Boolean> {
++        val node = nodes.remove(guid) ?: return Result.success(false)
++        node.parentGuid?.let { nodes[it]?.childGuids?.remove(guid) }
++        return Result.success(true)
++    }
++
++    override suspend fun countBookmarksInTrees(guids: List<String>): UInt = 0u
++
++    override suspend fun warmUp() = Unit
++
++    override fun cleanup() = Unit
++
++    override suspend fun runMaintenance(dbSizeLimit: UInt) = Unit
++
++    override fun cancelWrites() = Unit
++
++    override fun cancelReads() = Unit
++}
+-- 
+2.53.0
+

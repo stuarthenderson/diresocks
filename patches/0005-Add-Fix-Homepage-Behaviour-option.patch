@@ -1,0 +1,407 @@
+From c45d13df1858b3efd685d58387a991f45c4bf91a Mon Sep 17 00:00:00 2001
+From: Stuart Henderson <app@henderson.scot>
+Date: Tue, 1 Dec 2026 18:02:23 +0000
+Subject: [PATCH 5/5] Add Fix Homepage Behaviour option
+
+---
+ .../fenix/browser/BaseBrowserFragment.kt      | 28 +++++++++--
+ .../toolbar/BrowserToolbarMiddleware.kt       | 11 ++++-
+ .../usecases/FenixBrowserUseCases.kt          | 23 ++++++++-
+ .../org/mozilla/fenix/home/HomeFragment.kt    |  7 ++-
+ .../quickdial/HomepageNavigationTarget.kt     | 49 +++++++++++++++++++
+ .../home/toolbar/BrowserToolbarMiddleware.kt  |  4 ++
+ .../topsites/controller/TopSiteController.kt  | 11 ++++-
+ .../fenix/settings/HomeSettingsFragment.kt    |  8 +++
+ .../java/org/mozilla/fenix/utils/Settings.kt  |  6 +++
+ .../main/res/values/quick_dial_strings.xml    |  3 ++
+ .../app/src/main/res/xml/home_preferences.xml |  4 ++
+ .../home/quickdial/QuickDialStorageTest.kt    | 17 +++++++
+ 12 files changed, 161 insertions(+), 10 deletions(-)
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/HomepageNavigationTarget.kt
+
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+index 0cb09f207056..3b4c501c6f37 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+@@ -191,6 +191,7 @@ import org.mozilla.fenix.browser.store.BrowserScreenStore
+ import org.mozilla.fenix.browser.tabstrip.TabStrip
+ import org.mozilla.fenix.browser.tabstrip.ext.handleTabStripLastTabClosed
+ import org.mozilla.fenix.components.AppStore
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ import org.mozilla.fenix.components.FenixAutocompletePrompt
+ import org.mozilla.fenix.components.FenixEmailMaskPrompt
+ import org.mozilla.fenix.components.FenixSuggestStrongPasswordPrompt
+@@ -2153,6 +2154,7 @@ abstract class BaseBrowserFragment :
+     @CallSuper
+     override fun onResume() {
+         super.onResume()
++        HomepageNavigationTarget.clear()
+         val components = requireComponents
+ 
+         val preferredColorScheme = components.core.getPreferredColorScheme()
+@@ -2205,11 +2207,27 @@ abstract class BaseBrowserFragment :
+ 
+     @CallSuper
+     override fun onBackPressed(): Boolean {
+-        return findInPageIntegration.onBackPressed() ||
+-            fullScreenFeature.onBackPressed() ||
+-            promptsFeature.onBackPressed() ||
+-            sessionFeature.onBackPressed() ||
+-            lastTabFeature.onBackPressed()
++        val handled =
++            findInPageIntegration.onBackPressed() ||
++                fullScreenFeature.onBackPressed() ||
++                promptsFeature.onBackPressed() ||
++                sessionFeature.onBackPressed() ||
++                lastTabFeature.onBackPressed()
++
++        if (!handled && customTabSessionId == null && requireComponents.settings.fixHomepageButton) {
++            val currentTab = getSafeCurrentTab()
++            val navController = findNavController()
++            if (
++                currentTab != null &&
++                navController.previousBackStackEntry?.destination?.id == R.id.homeFragment
++            ) {
++                val popped = navController.popBackStack()
++                requireComponents.useCases.tabsUseCases.removeTab(currentTab.id)
++                return popped
++            }
++        }
++
++        return handled
+     }
+ 
+     @CallSuper
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
+index 42a5fc80dad6..90b1d1e4010d 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
+@@ -129,6 +129,7 @@ import org.mozilla.fenix.components.toolbar.DisplayActions.AddBookmarkClicked
+ import org.mozilla.fenix.components.toolbar.DisplayActions.EditBookmarkClicked
+ import org.mozilla.fenix.components.toolbar.DisplayActions.EditShortcutClicked
+ import org.mozilla.fenix.components.toolbar.DisplayActions.HomepageClicked
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ import org.mozilla.fenix.components.toolbar.DisplayActions.MenuClicked
+ import org.mozilla.fenix.components.toolbar.DisplayActions.NavigateBackClicked
+ import org.mozilla.fenix.components.toolbar.DisplayActions.NavigateBackLongClicked
+@@ -680,7 +681,15 @@ class BrowserToolbarMiddleware(
+             }
+ 
+             is HomepageClicked -> {
+-                if (settings.enableHomepageAsNewTab) {
++                if (settings.fixHomepageButton) {
++                    val selectedTab = browserStore.state.selectedTab
++                    HomepageNavigationTarget.set(
++                        tabId = selectedTab?.id,
++                        isPrivate = selectedTab?.content?.private == true,
++                    )
++                    val directions = BrowserFragmentDirections.actionGlobalHome()
++                    navController.navigate(directions)
++                } else if (settings.enableHomepageAsNewTab) {
+                     useCases.fenixBrowserUseCases.navigateToHomepage()
+                 } else {
+                     val directions = BrowserFragmentDirections.actionGlobalHome()
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/usecases/FenixBrowserUseCases.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/usecases/FenixBrowserUseCases.kt
+index 0cb787fdb0e7..178beb880372 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/usecases/FenixBrowserUseCases.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/usecases/FenixBrowserUseCases.kt
+@@ -17,6 +17,7 @@ import mozilla.components.feature.tabs.TabsUseCases
+ import mozilla.components.support.ktx.kotlin.isUrl
+ import mozilla.components.support.ktx.kotlin.toNormalizedUrl
+ import org.mozilla.fenix.components.AppStore
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ 
+ /**
+  * Use cases for handling loading a URL and performing a search.
+@@ -64,13 +65,24 @@ class FenixBrowserUseCases(
+     ) {
+         val startTime = profiler?.getProfilerTime()
+ 
++        val reuseTabId =
++            if (newTab) {
++                HomepageNavigationTarget.consumeIfMatching(private = private)
++            } else {
++                null
++            }
++        if (reuseTabId != null) {
++            tabsUseCases.selectTab.invoke(reuseTabId)
++        }
++        val effectiveNewTab = newTab && reuseTabId == null
++
+         // In situations where we want to perform a search but have no search engine (e.g. the user
+         // has removed all of them, or we couldn't load any) we will pass searchTermOrURL to Gecko
+         // and let it try to load whatever was entered.
+         val isNavigation = !forceSearch && searchTermOrURL.isUrl()
+         if (searchEngine == null || isNavigation) {
+             val url = if (isNavigation) searchTermOrURL.toNormalizedUrl() else searchTermOrURL
+-            if (newTab) {
++            if (effectiveNewTab) {
+                 tabsUseCases.addTab.invoke(
+                     url = url,
+                     flags = flags,
+@@ -78,6 +90,13 @@ class FenixBrowserUseCases(
+                     historyMetadata = historyMetadata,
+                     originalInput = searchTermOrURL,
+                 )
++            } else if (reuseTabId != null) {
++                loadUrlUseCase.invoke(
++                    url = url,
++                    sessionId = reuseTabId,
++                    flags = flags,
++                    originalInput = searchTermOrURL,
++                )
+             } else {
+                 loadUrlUseCase.invoke(
+                     url = url,
+@@ -86,7 +105,7 @@ class FenixBrowserUseCases(
+                 )
+             }
+         } else {
+-            if (newTab) {
++            if (effectiveNewTab) {
+                 val searchUseCase =
+                     if (private) {
+                         searchUseCases.newPrivateTabSearch
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
+index f479f88bff01..5218633b0ef5 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
+@@ -162,6 +162,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
+ import org.mozilla.fenix.home.store.HomepageState
+ import org.mozilla.fenix.home.termsofuse.DefaultPrivacyNoticeBannerController
+ import org.mozilla.fenix.home.toolbar.DefaultToolbarController
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ import org.mozilla.fenix.home.quickdial.QuickDialItem
+ import org.mozilla.fenix.home.toolbar.FenixHomeToolbar
+ import org.mozilla.fenix.home.toolbar.HomeNavigationBar
+@@ -1333,7 +1334,11 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+ 
+     private fun openQuickDial(item: QuickDialItem) {
+         val components = requireComponents
+-        if (components.settings.enableHomepageAsNewTab) {
++        val reuseTabId = HomepageNavigationTarget.consumeIfValid(components.core.store.state, private = false)
++        if (reuseTabId != null) {
++            components.useCases.tabsUseCases.selectTab(reuseTabId)
++            components.useCases.sessionUseCases.loadUrl(url = item.url, sessionId = reuseTabId)
++        } else if (components.settings.enableHomepageAsNewTab) {
+             components.useCases.fenixBrowserUseCases.loadUrlOrSearch(
+                 searchTermOrURL = item.url,
+                 newTab = false,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/HomepageNavigationTarget.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/HomepageNavigationTarget.kt
+new file mode 100644
+index 000000000000..09bb538d1627
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/HomepageNavigationTarget.kt
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import mozilla.components.browser.state.selector.findTab
++import mozilla.components.browser.state.state.BrowserState
++
++/**
++ * Tracks the originating tab when the user taps the Homepage toolbar button with
++ * "Fix Homepage Button" enabled, so the next navigation from the Homepage (Quick Dial,
++ * shortcut, URL, or search) loads into that existing tab instead of opening a new one.
++ */
++object HomepageNavigationTarget {
++    private data class Target(val tabId: String, val isPrivate: Boolean)
++
++    @Volatile
++    private var pendingTarget: Target? = null
++
++    /** Records the active tab when navigating to the Homepage via the toolbar button. */
++    fun set(tabId: String?, isPrivate: Boolean) {
++        pendingTarget = tabId?.let { Target(tabId = it, isPrivate = isPrivate) }
++    }
++
++    /** Clears any pending tab reuse target. */
++    fun clear() {
++        pendingTarget = null
++    }
++
++    /**
++     * Atomically consumes and returns the pending tab ID if its browsing mode matches [private];
++     * otherwise returns null.
++     */
++    fun consumeIfMatching(private: Boolean): String? {
++        val current = pendingTarget ?: return null
++        pendingTarget = null
++        return if (current.isPrivate == private) current.tabId else null
++    }
++
++    /**
++     * Atomically consumes and returns the pending tab ID if it still exists in [browserState]
++     * and matches [private]; otherwise returns null.
++     */
++    fun consumeIfValid(browserState: BrowserState, private: Boolean): String? {
++        val tabId = consumeIfMatching(private) ?: return null
++        return browserState.findTab(tabId)?.id
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
+index e0a194db2d52..54c3ca6a6aca 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
+@@ -79,6 +79,7 @@ import org.mozilla.fenix.components.menu.MenuAccessPoint
+ import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
+ import org.mozilla.fenix.ext.nav
+ import org.mozilla.fenix.home.HomeFragmentDirections
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ import org.mozilla.fenix.home.goBackFromHomepage
+ import org.mozilla.fenix.home.goForwardFromHomepage
+ import org.mozilla.fenix.home.privatebrowsing.controller.PrivateBrowsingController
+@@ -238,6 +239,7 @@ class BrowserToolbarMiddleware(
+             }
+ 
+             is TabCounterClicked -> {
++                HomepageNavigationTarget.clear()
+                 navController.nav(
+                     R.id.homeFragment,
+                     NavGraphDirections.actionGlobalTabManagementFragment(
+@@ -251,10 +253,12 @@ class BrowserToolbarMiddleware(
+                 next(action)
+             }
+             is AddNewTab -> {
++                HomepageNavigationTarget.clear()
+                 addNewTab(store, Normal)
+                 next(action)
+             }
+             is AddNewPrivateTab -> {
++                HomepageNavigationTarget.clear()
+                 addNewTab(store, Private)
+                 next(action)
+             }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/topsites/controller/TopSiteController.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/topsites/controller/TopSiteController.kt
+index 84f698da6ac1..03f689f322b7 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/topsites/controller/TopSiteController.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/topsites/controller/TopSiteController.kt
+@@ -52,6 +52,7 @@ import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
+ import org.mozilla.fenix.ext.components
+ import org.mozilla.fenix.ext.nav
+ import org.mozilla.fenix.home.HomeFragmentDirections
++import org.mozilla.fenix.home.quickdial.HomepageNavigationTarget
+ import org.mozilla.fenix.home.blocklist.hasSameBlocklistEntryAs
+ import org.mozilla.fenix.home.topsites.AddShortcutEntryPoint
+ import org.mozilla.fenix.home.topsites.AddShortcutSource
+@@ -308,7 +309,15 @@ class DefaultTopSiteController(
+ 
+         // The top site is navigated to rather than searched for, and appendSearchAttributionToUrlIfNeeded has already
+         // put the access point's partner code in the URL, so no access point is passed here.
+-        if (settings.enableHomepageAsNewTab) {
++        val reuseTabId = HomepageNavigationTarget.consumeIfValid(store.state, private = false)
++        if (reuseTabId != null) {
++            selectTabUseCase.invoke(reuseTabId)
++            fenixBrowserUseCases.loadUrlOrSearch(
++                searchTermOrURL = appendSearchAttributionToUrlIfNeeded(topSite.url),
++                newTab = false,
++                private = false,
++            )
++        } else if (settings.enableHomepageAsNewTab) {
+             fenixBrowserUseCases.loadUrlOrSearch(
+                 searchTermOrURL = appendSearchAttributionToUrlIfNeeded(topSite.url),
+                 newTab = false,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
+index 5d82b5bf0d5f..e748088329fb 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
+@@ -249,6 +249,14 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
+             }
+         }
+ 
++        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_fix_homepage_button).apply {
++            isChecked = fenixSettings.fixHomepageButton
++            onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValue ->
++                val enabled = newValue as? Boolean ?: return@OnPreferenceChangeListener false
++                fenixSettings.fixHomepageButton = enabled
++                true
++            }
++        }
+ 
+         updateQuickDialDependentPreferences(
+             quickDialEnabled = fenixSettings.quickDialModeEnabled,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+index 75f437375574..8483061d6f12 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+@@ -323,6 +323,12 @@ class Settings(
+     val quickDialColumnsCount: Int
+         get() = quickDialColumns.toIntOrNull()?.coerceIn(1, 8) ?: 5
+ 
++    /** Indicates whether the toolbar Homepage button reuses the current tab instead of opening a new one. */
++    var fixHomepageButton by
++        booleanPreference(
++            appContext.getPreferenceKey(R.string.pref_key_fix_homepage_button),
++            default = false,
++        )
+ 
+     /** Indicates whether or not the privacy report should be shown on the home screen. */
+     var showPrivacyReportFeature by
+diff --git a/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+index 06aa6fffcd8e..b8cc68e7b8ff 100644
+--- a/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
++++ b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+@@ -6,11 +6,14 @@
+     <!-- Preference keys -->
+     <string name="pref_key_quick_dial_mode" translatable="false">pref_key_quick_dial_mode</string>
+     <string name="pref_key_quick_dial_columns" translatable="false">pref_key_quick_dial_columns</string>
++    <string name="pref_key_fix_homepage_button" translatable="false">pref_key_fix_homepage_button</string>
+ 
+     <!-- Customize Homepage settings -->
+     <string name="customize_toggle_quick_dial_mode">Quick Dial Mode</string>
+     <string name="customize_quick_dial_columns_title">Quick Dials per row</string>
+     <string name="customize_quick_dial_columns_dialog_title">Quick Dials per row</string>
++    <string name="customize_toggle_fix_homepage_button">Fix Homepage Behaviour</string>
++    <string name="customize_toggle_fix_homepage_button_summary">Reuse the current tab on Home and close tabs when backing out to Homepage</string>
+ 
+     <string-array name="quick_dial_columns_entries">
+         <item>1</item>
+diff --git a/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml b/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
+index fbdc073eae9e..55243f4cf7de 100644
+--- a/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
++++ b/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
+@@ -22,6 +22,10 @@
+         android:title="@string/customize_quick_dial_columns_title"
+         app:useSimpleSummaryProvider="true" />
+ 
++    <androidx.preference.SwitchPreferenceCompat
++        android:key="@string/pref_key_fix_homepage_button"
++        android:summary="@string/customize_toggle_fix_homepage_button_summary"
++        android:title="@string/customize_toggle_fix_homepage_button" />
+ 
+     <androidx.preference.SwitchPreferenceCompat
+         android:key="@string/pref_key_show_top_sites"
+diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
+index ac1ad2c820ae..f8d9750a2116 100644
+--- a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
++++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
+@@ -95,6 +95,23 @@ class QuickDialStorageTest {
+             assertEquals(listOf(guidB), storage.quickDials.value.map { it.guid })
+         }
+ 
++    @Test
++    fun `GIVEN HomepageNavigationTarget WHEN consumed with matching privacy mode THEN returns tab id once`() {
++        HomepageNavigationTarget.set(tabId = "tab-1", isPrivate = false)
++
++        assertEquals("tab-1", HomepageNavigationTarget.consumeIfMatching(private = false))
++        assertNull(HomepageNavigationTarget.consumeIfMatching(private = false))
++    }
++
++    @Test
++    fun `GIVEN HomepageNavigationTarget WHEN privacy mode mismatches or cleared THEN returns null`() {
++        HomepageNavigationTarget.set(tabId = "tab-1", isPrivate = false)
++        assertNull(HomepageNavigationTarget.consumeIfMatching(private = true))
++
++        HomepageNavigationTarget.set(tabId = "tab-2", isPrivate = true)
++        HomepageNavigationTarget.clear()
++        assertNull(HomepageNavigationTarget.consumeIfMatching(private = true))
++    }
+ }
+ 
+ private class InMemoryBookmarksStorage : BookmarksStorage {
+-- 
+2.53.0
+

@@ -1,0 +1,1399 @@
+From 4aae25bf41b2d087ab2a3bf6f70f58422d31a14c Mon Sep 17 00:00:00 2001
+From: Stuart Henderson <app@henderson.scot>
+Date: Tue, 1 Dec 2026 17:57:55 +0000
+Subject: [PATCH 3/5] Add Quick Dial Mode settings, Homepage grid, and Edit
+ page
+
+---
+ .../org/mozilla/fenix/home/HomeFragment.kt    |  60 ++
+ .../fenix/home/quickdial/QuickDialDialogs.kt  | 106 ++++
+ .../home/quickdial/QuickDialEditFragment.kt   | 252 +++++++++
+ .../fenix/home/quickdial/QuickDialGrid.kt     | 531 ++++++++++++++++++
+ .../mozilla/fenix/home/store/HomepageState.kt |   6 +-
+ .../org/mozilla/fenix/home/ui/Homepage.kt     |  49 ++
+ .../fenix/settings/HomeSettingsFragment.kt    |  61 ++
+ .../java/org/mozilla/fenix/utils/Settings.kt  |  19 +
+ .../app/src/main/res/navigation/nav_graph.xml |  12 +
+ .../main/res/values/quick_dial_strings.xml    |  49 ++
+ .../app/src/main/res/xml/home_preferences.xml |  14 +
+ 11 files changed, 1158 insertions(+), 1 deletion(-)
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialDialogs.kt
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialEditFragment.kt
+ create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialGrid.kt
+ create mode 100644 mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
+index e0188e39be22..f479f88bff01 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
+@@ -83,6 +83,7 @@ import mozilla.components.feature.top.sites.presenter.DefaultTopSitesPresenter
+ import mozilla.components.lib.state.ext.flow
+ import mozilla.components.lib.state.ext.flowScoped
+ import mozilla.components.lib.state.ext.observeAsComposableState
++import mozilla.components.service.fxa.sync.SyncStatusObserver
+ import mozilla.components.support.base.feature.UserInteractionHandler
+ import mozilla.components.support.base.feature.ViewBoundFeatureWrapper
+ import mozilla.components.support.ktx.android.view.createWindowInsetsController
+@@ -161,6 +162,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
+ import org.mozilla.fenix.home.store.HomepageState
+ import org.mozilla.fenix.home.termsofuse.DefaultPrivacyNoticeBannerController
+ import org.mozilla.fenix.home.toolbar.DefaultToolbarController
++import org.mozilla.fenix.home.quickdial.QuickDialItem
+ import org.mozilla.fenix.home.toolbar.FenixHomeToolbar
+ import org.mozilla.fenix.home.toolbar.HomeNavigationBar
+ import org.mozilla.fenix.home.toolbar.HomeToolbarComposable
+@@ -577,6 +579,25 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+ 
+         initStoriesState()
+         initMessagingFeature(view = view)
++
++        requireComponents.backgroundServices.accountManager.registerForSyncEvents(
++            observer =
++                object : SyncStatusObserver {
++                    override fun onStarted() = Unit
++
++                    override fun onIdle() {
++                        if (requireComponents.settings.quickDialModeEnabled) {
++                            viewLifecycleOwner.lifecycleScope.launch {
++                                requireComponents.core.quickDialStorage.refresh()
++                            }
++                        }
++                    }
++
++                    override fun onError(error: Exception?) = Unit
++                },
++            owner = viewLifecycleOwner,
++            autoPause = true,
++        )
+         initTopSitesBinding(view = view)
+         initRecentTabsListFeature(view = view)
+         initPrivacyReportFeature(view = view)
+@@ -996,6 +1017,15 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+                 onMiddleSearchBarVisibilityChanged = { isVisible ->
+                     toolbarView.updateAddressBarVisibility(!isVisible)
+                 },
++                onQuickDialClick = ::openQuickDial,
++                onEditQuickDial = { item ->
++                    findNavController()
++                        .navigate(
++                            NavGraphDirections.actionGlobalQuickDialEditFragment(
++                                guidToEdit = item.guid,
++                            )
++                        )
++                },
+                 modifier =
+                     Modifier.thenConditional(Modifier.verticalFadingEdges(HOMEPAGE_EDGE_FADE_LENGTH)) {
+                         fadeContentEdges
+@@ -1290,11 +1320,41 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+ 
+         evaluateMessagesForMicrosurvey(components)
+ 
++        if (components.settings.quickDialModeEnabled) {
++            viewLifecycleOwner.lifecycleScope.launch {
++                components.core.quickDialStorage.refresh(createFolderIfMissing = true)
++            }
++        }
++
+         BiometricAuthenticationManager.biometricAuthenticationNeededInfo.shouldShowAuthenticationPrompt = true
+         BiometricAuthenticationManager.biometricAuthenticationNeededInfo.authenticationStatus =
+             AuthenticationStatus.NOT_AUTHENTICATED
+     }
+ 
++    private fun openQuickDial(item: QuickDialItem) {
++        val components = requireComponents
++        if (components.settings.enableHomepageAsNewTab) {
++            components.useCases.fenixBrowserUseCases.loadUrlOrSearch(
++                searchTermOrURL = item.url,
++                newTab = false,
++                private = false,
++            )
++        } else {
++            val existingTab =
++                components.core.store.state.tabs.firstOrNull { !it.content.private && it.content.url == item.url }
++            if (existingTab != null) {
++                components.useCases.tabsUseCases.selectTab(existingTab.id)
++            } else {
++                components.useCases.tabsUseCases.addTab(
++                    url = item.url,
++                    selectTab = true,
++                    startLoading = true,
++                )
++            }
++        }
++        findNavController().navigate(R.id.browserFragment)
++    }
++
+     private fun evaluateMessagesForMicrosurvey(components: Components) =
+         components.appStore.dispatch(MessagingAction.Evaluate(FenixMessageSurfaceId.MICROSURVEY))
+ 
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialDialogs.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialDialogs.kt
+new file mode 100644
+index 000000000000..d8c5472e131c
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialDialogs.kt
+@@ -0,0 +1,106 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.unit.dp
++import mozilla.components.compose.base.button.TextButton
++import mozilla.components.compose.base.textfield.TextField
++import mozilla.components.support.ktx.kotlin.isUrl
++import mozilla.components.support.ktx.kotlin.toNormalizedUrl
++import org.mozilla.fenix.R
++import org.mozilla.fenix.theme.FirefoxTheme
++
++/**
++ * Dialog for manually adding a new Quick Dial entry (URL and display name).
++ */
++@Composable
++internal fun AddQuickDialDialog(
++    onDismiss: () -> Unit,
++    onConfirm: (title: String, url: String) -> Unit,
++) {
++    var url by remember { mutableStateOf("") }
++    var title by remember { mutableStateOf("") }
++    var urlError by remember { mutableStateOf(false) }
++    val focusRequester = remember { FocusRequester() }
++
++    LaunchedEffect(Unit) {
++        focusRequester.requestFocus()
++    }
++
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = {
++            Text(
++                text = stringResource(R.string.quick_dial_add_dialog_title),
++                style = FirefoxTheme.typography.headline5,
++            )
++        },
++        text = {
++            Column {
++                TextField(
++                    value = url,
++                    onValueChange = {
++                        url = it
++                        urlError = false
++                    },
++                    placeholder = "",
++                    errorText = stringResource(R.string.quick_dial_url_error),
++                    label = stringResource(R.string.quick_dial_url_label),
++                    isError = urlError,
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
++                    modifier = Modifier.focusRequester(focusRequester),
++                )
++
++                Spacer(modifier = Modifier.height(16.dp))
++
++                TextField(
++                    value = title,
++                    onValueChange = { title = it },
++                    placeholder = "",
++                    errorText = "",
++                    label = stringResource(R.string.quick_dial_name_label),
++                )
++            }
++        },
++        confirmButton = {
++            TextButton(
++                text = stringResource(R.string.quick_dial_save),
++                onClick = {
++                    if (url.isUrl()) {
++                        val normalizedUrl = url.toNormalizedUrl()
++                        val effectiveTitle = title.trim().ifBlank { normalizedUrl }
++                        onConfirm(effectiveTitle, normalizedUrl)
++                    } else {
++                        urlError = true
++                    }
++                },
++                enabled = url.isNotBlank(),
++            )
++        },
++        dismissButton = {
++            TextButton(
++                text = stringResource(R.string.quick_dial_cancel),
++                onClick = onDismiss,
++            )
++        },
++    )
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialEditFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialEditFragment.kt
+new file mode 100644
+index 000000000000..bfe2e4ad4090
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialEditFragment.kt
+@@ -0,0 +1,252 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import android.os.Bundle
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.Card
++import androidx.compose.material3.CardDefaults
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.unit.dp
++import androidx.fragment.app.Fragment
++import androidx.fragment.compose.content
++import androidx.lifecycle.lifecycleScope
++import androidx.navigation.fragment.findNavController
++import androidx.navigation.fragment.navArgs
++import kotlinx.coroutines.launch
++import mozilla.components.compose.base.button.IconButton
++import mozilla.components.compose.base.textfield.TextField
++import mozilla.components.compose.base.utils.BackInvokedHandler
++import mozilla.components.support.ktx.kotlin.isUrl
++import mozilla.components.support.ktx.kotlin.toNormalizedUrl
++import mozilla.components.ui.icons.R as iconsR
++import org.mozilla.fenix.R
++import org.mozilla.fenix.compose.Favicon
++import org.mozilla.fenix.e2e.SystemInsetsPaddedFragment
++import org.mozilla.fenix.ext.hideToolbar
++import org.mozilla.fenix.ext.requireComponents
++import org.mozilla.fenix.theme.FirefoxTheme
++
++/**
++ * Full-screen Compose page for editing or deleting an existing Quick Dial item.
++ * Reached via 3-second press-and-hold on a Quick Dial tile or "Edit Quick Dial" in the browser menu.
++ */
++class QuickDialEditFragment : Fragment(), SystemInsetsPaddedFragment {
++
++    private val args by navArgs<QuickDialEditFragmentArgs>()
++
++    override fun onResume() {
++        super.onResume()
++        hideToolbar()
++    }
++
++    override fun onCreateView(
++        inflater: LayoutInflater,
++        container: ViewGroup?,
++        savedInstanceState: Bundle?,
++    ): View = content {
++        val quickDialStorage = requireComponents.core.quickDialStorage
++        var loadedItem by remember { mutableStateOf<QuickDialItem?>(null) }
++        var isLoaded by remember { mutableStateOf(false) }
++
++        LaunchedEffect(args.guidToEdit) {
++            val item = quickDialStorage.getQuickDial(args.guidToEdit)
++            loadedItem = item
++            isLoaded = true
++            if (item == null) {
++                findNavController().popBackStack()
++            }
++        }
++
++        FirefoxTheme {
++            val item = loadedItem
++            if (isLoaded && item != null) {
++                QuickDialEditScreen(
++                    initialTitle = item.title,
++                    initialUrl = item.url,
++                    onBackClick = { findNavController().popBackStack() },
++                    onSaveClick = { newTitle, newUrl ->
++                        viewLifecycleOwner.lifecycleScope.launch {
++                            quickDialStorage.updateQuickDial(
++                                guid = item.guid,
++                                title = newTitle,
++                                url = newUrl,
++                            )
++                            findNavController().popBackStack()
++                        }
++                    },
++                    onDeleteClick = {
++                        viewLifecycleOwner.lifecycleScope.launch {
++                            quickDialStorage.deleteQuickDial(item.guid)
++                            findNavController().popBackStack()
++                        }
++                    },
++                )
++            }
++        }
++    }
++}
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++private fun QuickDialEditScreen(
++    initialTitle: String,
++    initialUrl: String,
++    onBackClick: () -> Unit,
++    onSaveClick: (title: String, url: String) -> Unit,
++    onDeleteClick: () -> Unit,
++) {
++    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
++    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
++    var urlError by remember { mutableStateOf(false) }
++
++    BackInvokedHandler {
++        onBackClick()
++    }
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = {
++                    Text(
++                        text = stringResource(R.string.quick_dial_edit_title),
++                        style = FirefoxTheme.typography.headline5,
++                    )
++                },
++                navigationIcon = {
++                    IconButton(
++                        onClick = onBackClick,
++                        contentDescription = stringResource(R.string.quick_dial_back_content_description),
++                    ) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_back_24),
++                            contentDescription = null,
++                        )
++                    }
++                },
++                actions = {
++                    IconButton(
++                        onClick = onDeleteClick,
++                        contentDescription = stringResource(R.string.quick_dial_delete),
++                    ) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_delete_24),
++                            contentDescription = null,
++                        )
++                    }
++                    IconButton(
++                        onClick = {
++                            if (url.isUrl()) {
++                                val normalizedUrl = url.toNormalizedUrl()
++                                val effectiveTitle = title.trim().ifBlank { normalizedUrl }
++                                onSaveClick(effectiveTitle, normalizedUrl)
++                            } else {
++                                urlError = true
++                            }
++                        },
++                        contentDescription = stringResource(R.string.quick_dial_save),
++                        enabled = url.isNotBlank(),
++                    ) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_checkmark_24),
++                            contentDescription = null,
++                        )
++                    }
++                },
++                windowInsets = WindowInsets(top = 0.dp, bottom = 0.dp),
++            )
++        },
++    ) { paddingValues ->
++        Column(
++            modifier =
++                Modifier.fillMaxSize()
++                    .padding(paddingValues)
++                    .padding(horizontal = 16.dp, vertical = 24.dp)
++                    .imePadding(),
++            horizontalAlignment = Alignment.CenterHorizontally,
++        ) {
++            Card(
++                modifier = Modifier.size(64.dp),
++                shape = CircleShape,
++                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright),
++                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
++            ) {
++                Box(
++                    modifier = Modifier.fillMaxSize(),
++                    contentAlignment = Alignment.Center,
++                ) {
++                    Surface(
++                        modifier = Modifier.size(38.dp),
++                        color = MaterialTheme.colorScheme.surfaceBright,
++                        shape = MaterialTheme.shapes.extraSmall,
++                    ) {
++                        Favicon(
++                            url = url.ifBlank { initialUrl },
++                            size = 38.dp,
++                        )
++                    }
++                }
++            }
++
++            Spacer(modifier = Modifier.height(24.dp))
++
++            TextField(
++                value = title,
++                onValueChange = { title = it },
++                placeholder = "",
++                errorText = "",
++                label = stringResource(R.string.quick_dial_name_label),
++                modifier = Modifier.fillMaxWidth(),
++            )
++
++            Spacer(modifier = Modifier.height(16.dp))
++
++            TextField(
++                value = url,
++                onValueChange = {
++                    url = it
++                    urlError = false
++                },
++                placeholder = "",
++                errorText = stringResource(R.string.quick_dial_url_error),
++                label = stringResource(R.string.quick_dial_url_label),
++                isError = urlError,
++                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
++                modifier = Modifier.fillMaxWidth(),
++            )
++        }
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialGrid.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialGrid.kt
+new file mode 100644
+index 000000000000..1d64948ae41f
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/QuickDialGrid.kt
+@@ -0,0 +1,531 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.home.quickdial
++
++import androidx.compose.animation.core.Spring
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.animateIntOffsetAsState
++import androidx.compose.animation.core.spring
++import androidx.compose.foundation.BorderStroke
++import androidx.compose.foundation.gestures.awaitEachGesture
++import androidx.compose.foundation.gestures.awaitFirstDown
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.material3.Card
++import androidx.compose.material3.CardDefaults
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.key
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.hapticfeedback.HapticFeedbackType
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.platform.LocalHapticFeedback
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.TextUnit
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.zIndex
++import kotlin.math.roundToInt
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import mozilla.components.ui.icons.R as iconsR
++import org.mozilla.fenix.R
++import org.mozilla.fenix.compose.Favicon
++import org.mozilla.fenix.home.topsites.TopSiteColors
++import org.mozilla.fenix.home.ui.horizontalMargin
++import org.mozilla.fenix.theme.FirefoxTheme
++
++private const val DRAG_HOLD_TIMEOUT_MS = 1_000L
++private const val EDIT_HOLD_TIMEOUT_MS = 2_000L
++
++/**
++ * Interactive Quick Dial grid for the Homepage.
++ *
++ * Gesture behavior per Quick Dial tile:
++ * 1. Short tap (< 1s): opens the Quick Dial URL.
++ * 2. Press and hold for 2 seconds (without dragging away): opens the Edit Quick Dial page.
++ * 3. Press and hold for > 1 second then drag away: dynamically reorders Quick Dials in real time
++ *    and persists the new synced bookmark order on release.
++ */
++@Suppress("LongMethod", "CyclomaticComplexMethod", "CognitiveComplexMethod")
++@Composable
++internal fun QuickDialGrid(
++    items: List<QuickDialItem>,
++    columnsPerRow: Int,
++    topSiteColors: TopSiteColors,
++    onQuickDialClick: (QuickDialItem) -> Unit,
++    onEditQuickDial: (QuickDialItem) -> Unit,
++    onReorderQuickDial: (fromIndex: Int, toIndex: Int) -> Unit,
++    onAddQuickDialClick: () -> Unit,
++    modifier: Modifier = Modifier,
++) {
++    val columns = columnsPerRow.coerceIn(1, 8)
++    val haptic = LocalHapticFeedback.current
++    val coroutineScope = rememberCoroutineScope()
++    val density = LocalDensity.current
++
++    val currentOnClick by rememberUpdatedState(onQuickDialClick)
++    val currentOnEdit by rememberUpdatedState(onEditQuickDial)
++    val currentOnReorder by rememberUpdatedState(onReorderQuickDial)
++    val currentOnAddClick by rememberUpdatedState(onAddQuickDialClick)
++
++    var workingItems by remember { mutableStateOf(items) }
++    var activeGuid by remember { mutableStateOf<String?>(null) }
++    var dragReady by remember { mutableStateOf(false) }
++    var isDragging by remember { mutableStateOf(false) }
++    var initialDragIndex by remember { mutableIntStateOf(-1) }
++    var currentDragIndex by remember { mutableIntStateOf(-1) }
++    var dragTopLeft by remember { mutableStateOf(Offset.Zero) }
++
++    LaunchedEffect(items, isDragging) {
++        if (!isDragging) {
++            workingItems = items
++        }
++    }
++
++    val horizontalSpacing: Dp =
++        when {
++            columns >= 8 -> 6.dp
++            columns >= 6 -> 8.dp
++            else -> 12.dp
++        }
++    val verticalSpacing: Dp = 12.dp
++
++    BoxWithConstraints(
++        modifier = modifier.fillMaxWidth().padding(horizontal = horizontalMargin),
++    ) {
++        val availableWidth = maxWidth
++        val cellWidth =
++            ((availableWidth - horizontalSpacing * (columns - 1)) / columns).coerceAtLeast(36.dp)
++        val faviconCardSize = minOf(60.dp, cellWidth * 0.78f).coerceAtLeast(32.dp)
++        val faviconSize = (faviconCardSize * 0.60f).coerceAtLeast(18.dp)
++        val titleFontSize: TextUnit =
++            when {
++                columns >= 8 -> 10.sp
++                columns >= 6 -> 11.sp
++                else -> 12.sp
++            }
++        val cellHeight = 4.dp + faviconCardSize + 6.dp + 36.dp
++
++        val cellWidthPx = with(density) { cellWidth.toPx() }
++        val cellHeightPx = with(density) { cellHeight.toPx() }
++        val hSpacingPx = with(density) { horizontalSpacing.toPx() }
++        val vSpacingPx = with(density) { verticalSpacing.toPx() }
++        val stepXPx = cellWidthPx + hSpacingPx
++        val stepYPx = cellHeightPx + vSpacingPx
++
++        val totalTileCount = workingItems.size + 1
++        val totalRows = ((totalTileCount + columns - 1) / columns).coerceAtLeast(1)
++        val gridHeight = cellHeight * totalRows + verticalSpacing * (totalRows - 1).coerceAtLeast(0)
++
++        fun cellOriginPx(index: Int): Offset {
++            val col = index % columns
++            val row = index / columns
++            return Offset(col * stepXPx, row * stepYPx)
++        }
++
++        fun hitTestIndex(position: Offset): Int {
++            if (position.x < 0f || position.y < 0f) return -1
++            val col = (position.x / stepXPx).toInt()
++            val row = (position.y / stepYPx).toInt()
++            if (col !in 0 until columns || row < 0) return -1
++            val localX = position.x - col * stepXPx
++            val localY = position.y - row * stepYPx
++            if (localX > cellWidthPx || localY > cellHeightPx) return -1
++            return row * columns + col
++        }
++
++        Box(
++            modifier =
++                Modifier.fillMaxWidth()
++                    .height(gridHeight)
++                    .pointerInput(columns, stepXPx, stepYPx, cellWidthPx, cellHeightPx) {
++                        val touchSlop = viewConfiguration.touchSlop
++
++                        awaitEachGesture {
++                            val down = awaitFirstDown(requireUnconsumed = false)
++                            val hitIndex = hitTestIndex(down.position)
++                            val snapshot = workingItems
++
++                            // Case 1: Tapped the "Add Quick Dial" tile at the end of the grid.
++                            if (hitIndex == snapshot.size) {
++                                var movedPastSlop = false
++                                while (true) {
++                                    val event = awaitPointerEvent()
++                                    val change =
++                                        event.changes.firstOrNull { it.id == down.id } ?: break
++                                    if (!change.pressed) {
++                                        if (!movedPastSlop) {
++                                            change.consume()
++                                            currentOnAddClick()
++                                        }
++                                        break
++                                    }
++                                    if ((change.position - down.position).getDistance() > touchSlop) {
++                                        movedPastSlop = true
++                                        break
++                                    }
++                                }
++                                return@awaitEachGesture
++                            }
++
++                            // Case 2: Tapped empty space outside any tile.
++                            if (hitIndex !in snapshot.indices) {
++                                return@awaitEachGesture
++                            }
++
++                            // Case 3: Interacting with a Quick Dial tile.
++                            val hitItem = snapshot[hitIndex]
++                            val origin = cellOriginPx(hitIndex)
++                            val grabOffset = down.position - origin
++
++                            activeGuid = hitItem.guid
++                            dragReady = false
++                            isDragging = false
++                            initialDragIndex = hitIndex
++                            currentDragIndex = hitIndex
++                            dragTopLeft = origin
++
++                            var movedBeforeDragReady = false
++                            var editTriggered = false
++
++                            val dragReadyJob =
++                                coroutineScope.launch {
++                                    delay(DRAG_HOLD_TIMEOUT_MS)
++                                    if (!movedBeforeDragReady && !editTriggered) {
++                                        dragReady = true
++                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
++                                    }
++                                }
++
++                            val editHoldJob =
++                                coroutineScope.launch {
++                                    delay(EDIT_HOLD_TIMEOUT_MS)
++                                    if (!isDragging && !movedBeforeDragReady) {
++                                        editTriggered = true
++                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
++                                        activeGuid = null
++                                        dragReady = false
++                                        isDragging = false
++                                        currentOnEdit(hitItem)
++                                    }
++                                }
++
++                            try {
++                                while (true) {
++                                    val event = awaitPointerEvent()
++                                    val change =
++                                        event.changes.firstOrNull { it.id == down.id } ?: break
++
++                                    if (editTriggered) {
++                                        break
++                                    }
++
++                                    if (!change.pressed) {
++                                        dragReadyJob.cancel()
++                                        editHoldJob.cancel()
++                                        if (isDragging) {
++                                            change.consume()
++                                            val from = initialDragIndex
++                                            val to = currentDragIndex
++                                            if (from != -1 && to != -1 && from != to) {
++                                                currentOnReorder(from, to)
++                                            }
++                                        } else if (!dragReady && !movedBeforeDragReady) {
++                                            change.consume()
++                                            currentOnClick(hitItem)
++                                        }
++                                        break
++                                    }
++
++                                    val distFromDown = (change.position - down.position).getDistance()
++
++                                    if (!dragReady) {
++                                        if (distFromDown > touchSlop) {
++                                            // User is scrolling the homepage; release gesture cleanly.
++                                            movedBeforeDragReady = true
++                                            dragReadyJob.cancel()
++                                            editHoldJob.cancel()
++                                            break
++                                        }
++                                    } else {
++                                        if (!isDragging && distFromDown > touchSlop) {
++                                            // Dragged away after > 1s hold: enter live reorder mode.
++                                            editHoldJob.cancel()
++                                            isDragging = true
++                                        }
++
++                                        if (isDragging) {
++                                            change.consume()
++                                            dragTopLeft = change.position - grabOffset
++
++                                            val centerX = dragTopLeft.x + cellWidthPx / 2f
++                                            val centerY = dragTopLeft.y + cellHeightPx / 2f
++                                            val targetCol =
++                                                (centerX / stepXPx).toInt().coerceIn(0, columns - 1)
++                                            val targetRow =
++                                                (centerY / stepYPx).toInt().coerceAtLeast(0)
++                                            val maxIdx = (workingItems.size - 1).coerceAtLeast(0)
++                                            val targetIndex =
++                                                (targetRow * columns + targetCol).coerceIn(0, maxIdx)
++
++                                            if (targetIndex != currentDragIndex &&
++                                                currentDragIndex in workingItems.indices
++                                            ) {
++                                                workingItems =
++                                                    workingItems.toMutableList().apply {
++                                                        add(targetIndex, removeAt(currentDragIndex))
++                                                    }
++                                                currentDragIndex = targetIndex
++                                                haptic.performHapticFeedback(
++                                                    HapticFeedbackType.TextHandleMove
++                                                )
++                                            }
++                                        }
++                                    }
++                                }
++                            } finally {
++                                dragReadyJob.cancel()
++                                editHoldJob.cancel()
++                                activeGuid = null
++                                dragReady = false
++                                isDragging = false
++                                initialDragIndex = -1
++                                currentDragIndex = -1
++                            }
++                        }
++                    },
++        ) {
++            workingItems.forEachIndexed { index, item ->
++                key(item.guid) {
++                    val isThisActive = activeGuid == item.guid
++                    val isThisDragging = isThisActive && isDragging
++                    val isThisDragReady = isThisActive && dragReady
++
++                    val targetOrigin = cellOriginPx(index)
++                    val animatedOffset by
++                        animateIntOffsetAsState(
++                            targetValue =
++                                IntOffset(
++                                    targetOrigin.x.roundToInt(),
++                                    targetOrigin.y.roundToInt(),
++                                ),
++                            animationSpec =
++                                spring(
++                                    dampingRatio = Spring.DampingRatioNoBouncy,
++                                    stiffness = Spring.StiffnessMediumLow,
++                                ),
++                            label = "quickDialOffset_${item.guid}",
++                        )
++
++                    val tileScale by
++                        animateFloatAsState(
++                            targetValue =
++                                when {
++                                    isThisDragging -> 1.12f
++                                    isThisDragReady -> 1.06f
++                                    else -> 1f
++                                },
++                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
++                            label = "quickDialScale_${item.guid}",
++                        )
++
++                    val tileOffset =
++                        if (isThisDragging) {
++                            IntOffset(dragTopLeft.x.roundToInt(), dragTopLeft.y.roundToInt())
++                        } else {
++                            animatedOffset
++                        }
++
++                    QuickDialTile(
++                        item = item,
++                        cellWidth = cellWidth,
++                        cellHeight = cellHeight,
++                        faviconCardSize = faviconCardSize,
++                        faviconSize = faviconSize,
++                        titleFontSize = titleFontSize,
++                        topSiteColors = topSiteColors,
++                        isHighlighted = isThisDragReady || isThisDragging,
++                        modifier =
++                            Modifier.offset { tileOffset }
++                                .zIndex(if (isThisDragging) 10f else if (isThisDragReady) 5f else 0f)
++                                .graphicsLayer {
++                                    scaleX = tileScale
++                                    scaleY = tileScale
++                                    alpha = if (isThisDragging) 0.94f else 1f
++                                },
++                    )
++                }
++            }
++
++            // "Add Quick Dial" button always occupies the final slot.
++            val addOrigin = cellOriginPx(workingItems.size)
++            val animatedAddOffset by
++                animateIntOffsetAsState(
++                    targetValue =
++                        IntOffset(
++                            addOrigin.x.roundToInt(),
++                            addOrigin.y.roundToInt(),
++                        ),
++                    animationSpec =
++                        spring(
++                            dampingRatio = Spring.DampingRatioNoBouncy,
++                            stiffness = Spring.StiffnessMediumLow,
++                        ),
++                    label = "quickDialAddOffset",
++                )
++
++            AddQuickDialTile(
++                cellWidth = cellWidth,
++                cellHeight = cellHeight,
++                faviconCardSize = faviconCardSize,
++                titleFontSize = titleFontSize,
++                topSiteColors = topSiteColors,
++                modifier = Modifier.offset { animatedAddOffset },
++            )
++        }
++    }
++}
++
++@Composable
++private fun QuickDialTile(
++    item: QuickDialItem,
++    cellWidth: Dp,
++    cellHeight: Dp,
++    faviconCardSize: Dp,
++    faviconSize: Dp,
++    titleFontSize: TextUnit,
++    topSiteColors: TopSiteColors,
++    isHighlighted: Boolean,
++    modifier: Modifier = Modifier,
++) {
++    Column(
++        modifier = modifier.width(cellWidth).height(cellHeight),
++        horizontalAlignment = Alignment.CenterHorizontally,
++    ) {
++        Spacer(modifier = Modifier.height(4.dp))
++
++        Card(
++            modifier = Modifier.size(faviconCardSize),
++            shape = CircleShape,
++            colors = CardDefaults.cardColors(containerColor = topSiteColors.faviconCardBackgroundColor),
++            border =
++                if (isHighlighted) {
++                    BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
++                } else {
++                    null
++                },
++            elevation = CardDefaults.cardElevation(defaultElevation = if (isHighlighted) 10.dp else 6.dp),
++        ) {
++            Box(
++                modifier = Modifier.fillMaxSize(),
++                contentAlignment = Alignment.Center,
++            ) {
++                Surface(
++                    modifier = Modifier.size(faviconSize),
++                    color = topSiteColors.faviconCardBackgroundColor,
++                    shape = MaterialTheme.shapes.extraSmall,
++                ) {
++                    Favicon(
++                        url = item.url,
++                        size = faviconSize,
++                    )
++                }
++            }
++        }
++
++        Spacer(modifier = Modifier.height(6.dp))
++
++        Text(
++            text = item.title,
++            modifier = Modifier.width(cellWidth).padding(horizontal = 2.dp),
++            color = topSiteColors.titleTextColor,
++            fontSize = titleFontSize,
++            textAlign = TextAlign.Center,
++            overflow = TextOverflow.Ellipsis,
++            maxLines = 2,
++            style = FirefoxTheme.typography.caption.copy(fontWeight = FontWeight.W700),
++        )
++    }
++}
++
++@Composable
++private fun AddQuickDialTile(
++    cellWidth: Dp,
++    cellHeight: Dp,
++    faviconCardSize: Dp,
++    titleFontSize: TextUnit,
++    topSiteColors: TopSiteColors,
++    modifier: Modifier = Modifier,
++) {
++    Column(
++        modifier = modifier.width(cellWidth).height(cellHeight),
++        horizontalAlignment = Alignment.CenterHorizontally,
++    ) {
++        Spacer(modifier = Modifier.height(4.dp))
++
++        Card(
++            modifier = Modifier.size(faviconCardSize),
++            shape = CircleShape,
++            colors = CardDefaults.cardColors(containerColor = topSiteColors.faviconCardBackgroundColor),
++            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
++        ) {
++            Box(
++                modifier = Modifier.fillMaxSize(),
++                contentAlignment = Alignment.Center,
++            ) {
++                Icon(
++                    painter = painterResource(iconsR.drawable.mozac_ic_plus_24),
++                    contentDescription = stringResource(R.string.quick_dial_add_button),
++                    tint = MaterialTheme.colorScheme.onSurface,
++                )
++            }
++        }
++
++        Spacer(modifier = Modifier.height(6.dp))
++
++        Text(
++            text = stringResource(R.string.quick_dial_add_button),
++            modifier = Modifier.width(cellWidth).padding(horizontal = 2.dp),
++            color = topSiteColors.titleTextColor,
++            fontSize = titleFontSize,
++            textAlign = TextAlign.Center,
++            overflow = TextOverflow.Ellipsis,
++            maxLines = 2,
++            style = FirefoxTheme.typography.caption.copy(fontWeight = FontWeight.W700),
++        )
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
+index 0474c31fc027..f2fadcd71b69 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
+@@ -98,6 +98,8 @@ internal sealed class HomepageState {
+         val setupChecklistState: SetupChecklistState?,
+         override val isSearchInProgress: Boolean,
+         val bottomPadding: Int,
++        val quickDialModeEnabled: Boolean = false,
++        val quickDialColumns: Int = 5,
+     ) : HomepageState()
+ 
+     val browsingMode: BrowsingMode
+@@ -213,6 +215,8 @@ internal sealed class HomepageState {
+                         } else {
+                             BOTTOM_PADDING_BOTTOM_TOOLBAR
+                         },
++                    quickDialModeEnabled = settings.quickDialModeEnabled,
++                    quickDialColumns = settings.quickDialColumnsCount,
+                 )
+             }
+     }
+@@ -220,7 +224,7 @@ internal sealed class HomepageState {
+ 
+ private fun buildHeaderState(settings: Settings) =
+     HeaderState(
+-        showStoriesButton = settings.showPocketRecommendationsFeature,
++        showStoriesButton = settings.showPocketRecommendationsFeature && !settings.quickDialModeEnabled,
+         showButtons = !settings.isHomepageMiddleSearchEnabled,
+     )
+ 
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
+index 56182dfae713..7dcb130ddbfb 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
+@@ -23,10 +23,12 @@ import androidx.compose.material3.Surface
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.ReadOnlyComposable
++import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.produceState
+ import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
+ import androidx.core.net.toUri
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import mozilla.components.compose.base.modifier.thenConditional
+ import mozilla.components.compose.base.theme.Theme
+@@ -75,6 +78,9 @@ import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardActi
+ import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardAction.ViewTabGroupsClicked
+ import org.mozilla.fenix.home.fake.FakeHomepagePreview
+ import org.mozilla.fenix.home.interactor.HomepageInteractor
++import org.mozilla.fenix.home.quickdial.AddQuickDialDialog
++import org.mozilla.fenix.home.quickdial.QuickDialGrid
++import org.mozilla.fenix.home.quickdial.QuickDialItem
+ import org.mozilla.fenix.home.recentsyncedtabs.view.RecentSyncedTab
+ import org.mozilla.fenix.home.recenttabs.RecentTab
+ import org.mozilla.fenix.home.recenttabs.interactor.RecentTabInteractor
+@@ -111,6 +117,7 @@ import org.mozilla.fenix.home.ui.HomepageTestTag.HOMEPAGE
+ import org.mozilla.fenix.theme.FirefoxTheme
+ import org.mozilla.fenix.trackingprotection.TrackersBlockedCard
+ import org.mozilla.fenix.utils.isLargeScreenSize
++import org.mozilla.fenix.wallpapers.LocalWallpaperState
+ import org.mozilla.fenix.wallpapers.WallpaperTheme
+ 
+ private const val POPULAR_SITES_TO_SHOW = 8
+@@ -133,6 +140,8 @@ internal fun Homepage(
+     onCollectionsMigrationCardAction: (CollectionsMigrationCardAction) -> Unit,
+     onTopSitesItemBound: () -> Unit,
+     onMiddleSearchBarVisibilityChanged: (isVisible: Boolean) -> Unit,
++    onQuickDialClick: (QuickDialItem) -> Unit = {},
++    onEditQuickDial: (QuickDialItem) -> Unit = {},
+     modifier: Modifier = Modifier,
+ ) {
+     val scrollState = rememberScrollState()
+@@ -247,6 +256,45 @@ internal fun Homepage(
+                                 }
+                             }
+ 
++                            if (quickDialModeEnabled) {
++                                val quickDialStorage = context.components.core.quickDialStorage
++                                val quickDials by quickDialStorage.quickDials.collectAsState()
++                                val coroutineScope = rememberCoroutineScope()
++                                var showAddQuickDialDialog by remember { mutableStateOf(false) }
++
++                                LaunchedEffect(Unit) {
++                                    quickDialStorage.refresh(createFolderIfMissing = true)
++                                }
++
++                                QuickDialGrid(
++                                    items = quickDials,
++                                    columnsPerRow = quickDialColumns,
++                                    topSiteColors = TopSiteColors.colors(LocalWallpaperState.current),
++                                    onQuickDialClick = onQuickDialClick,
++                                    onEditQuickDial = onEditQuickDial,
++                                    onReorderQuickDial = { fromIndex, toIndex ->
++                                        coroutineScope.launch {
++                                            quickDialStorage.reorderQuickDial(fromIndex, toIndex)
++                                        }
++                                    },
++                                    onAddQuickDialClick = { showAddQuickDialDialog = true },
++                                    modifier = Modifier.padding(top = FirefoxTheme.layout.space.static200),
++                                )
++
++                                Spacer(Modifier.height(bottomPadding.dp))
++
++                                if (showAddQuickDialDialog) {
++                                    AddQuickDialDialog(
++                                        onDismiss = { showAddQuickDialDialog = false },
++                                        onConfirm = { title, url ->
++                                            showAddQuickDialDialog = false
++                                            coroutineScope.launch {
++                                                quickDialStorage.addQuickDial(title = title, url = url)
++                                            }
++                                        },
++                                    )
++                                }
++                            } else {
+                             if (topSiteState != null) {
+                                 TopSitesSection(
+                                     state = topSiteState,
+@@ -377,6 +425,7 @@ internal fun Homepage(
+ 
+                                 DialogState.Closed -> Unit
+                             }
++                            }
+                         }
+                     }
+                 }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
+index afe47ba11a18..5d82b5bf0d5f 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
+@@ -11,6 +11,7 @@ import androidx.core.content.edit
+ import androidx.navigation.findNavController
+ import androidx.navigation.fragment.navArgs
+ import androidx.preference.CheckBoxPreference
++import androidx.preference.ListPreference
+ import androidx.preference.Preference
+ import androidx.preference.PreferenceFragmentCompat
+ import androidx.preference.SwitchPreferenceCompat
+@@ -155,6 +156,7 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
+         setupOpeningScreenPreferences()
+         setupWeatherPreference()
+         setupWrexhamWidgetPreference()
++        setupQuickDialPreferences()
+     }
+ 
+     private fun createMetricPreferenceChangeListener(
+@@ -222,4 +224,63 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
+             onPreferenceChangeListener = createMetricPreferenceChangeListener("wrexham_widget")
+         }
+     }
++
++    private fun setupQuickDialPreferences() {
++        val quickDialColumnsPreference =
++            requirePreference<ListPreference>(R.string.pref_key_quick_dial_columns).apply {
++                value = fenixSettings.quickDialColumns
++                onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValue ->
++                    val newColumns = newValue as? String ?: return@OnPreferenceChangeListener false
++                    fenixSettings.quickDialColumns = newColumns
++                    true
++                }
++            }
++
++        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_quick_dial_mode).apply {
++            isChecked = fenixSettings.quickDialModeEnabled
++            onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValue ->
++                val enabled = newValue as? Boolean ?: return@OnPreferenceChangeListener false
++                fenixSettings.quickDialModeEnabled = enabled
++                updateQuickDialDependentPreferences(
++                    quickDialEnabled = enabled,
++                    quickDialColumnsPreference = quickDialColumnsPreference,
++                )
++                true
++            }
++        }
++
++
++        updateQuickDialDependentPreferences(
++            quickDialEnabled = fenixSettings.quickDialModeEnabled,
++            quickDialColumnsPreference = quickDialColumnsPreference,
++        )
++    }
++
++    private fun updateQuickDialDependentPreferences(
++        quickDialEnabled: Boolean,
++        quickDialColumnsPreference: ListPreference,
++    ) {
++        quickDialColumnsPreference.isVisible = quickDialEnabled
++
++        val homepageSectionKeys =
++            listOf(
++                R.string.pref_key_show_top_sites,
++                R.string.pref_key_show_homepage_weather_widget,
++                R.string.pref_key_privacy_report,
++                R.string.pref_key_recent_tabs,
++                R.string.pref_key_show_homepage_wrexham_widget,
++                R.string.pref_key_customization_bookmarks,
++                R.string.pref_key_history_metadata_feature,
++                R.string.pref_key_pocket_homescreen_recommendations,
++            )
++
++        for (prefKey in homepageSectionKeys) {
++            findPreference<Preference>(getString(prefKey))?.isEnabled = !quickDialEnabled
++        }
++
++        findPreference<Preference>(getString(R.string.pref_key_enable_contile))?.isEnabled =
++            !quickDialEnabled && fenixSettings.showTopSitesFeature
++        findPreference<Preference>(getString(R.string.pref_key_pocket_sponsored_stories))?.isEnabled =
++            !quickDialEnabled && fenixSettings.showPocketRecommendationsFeature
++    }
+ }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+index 5630e496ee3c..75f437375574 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
+@@ -305,6 +305,25 @@ class Settings(
+             default = { homescreenSections[HomeScreenSection.TOP_SITES] == true },
+         )
+ 
++    /** Indicates whether Quick Dial Mode replaces the default homepage sections. */
++    var quickDialModeEnabled by
++        booleanPreference(
++            appContext.getPreferenceKey(R.string.pref_key_quick_dial_mode),
++            default = false,
++        )
++
++    /** Stored string value ("1".."8") for how many Quick Dials are shown per row. */
++    var quickDialColumns by
++        stringPreference(
++            appContext.getPreferenceKey(R.string.pref_key_quick_dial_columns),
++            default = "5",
++        )
++
++    /** Clamped integer count (1..8, default 5) of Quick Dial items per row. */
++    val quickDialColumnsCount: Int
++        get() = quickDialColumns.toIntOrNull()?.coerceIn(1, 8) ?: 5
++
++
+     /** Indicates whether or not the privacy report should be shown on the home screen. */
+     var showPrivacyReportFeature by
+         booleanPreference(
+diff --git a/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml b/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
+index 05473c29e524..4b57d8f6cc93 100644
+--- a/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
++++ b/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
+@@ -141,6 +141,9 @@
+     <action
+         android:id="@+id/action_global_bookmarkEditFragment"
+         app:destination="@id/bookmarkEditFragment" />
++    <action
++        android:id="@+id/action_global_quickDialEditFragment"
++        app:destination="@id/quickDialEditFragment" />
+     <action
+         android:id="@+id/action_global_addonsManagementFragment"
+         app:destination="@id/addons_management_graph" />
+@@ -539,6 +542,15 @@
+             app:argType="boolean" />
+     </fragment>
+ 
++    <fragment
++        android:id="@+id/quickDialEditFragment"
++        android:name="org.mozilla.fenix.home.quickdial.QuickDialEditFragment">
++        <argument
++            android:name="guidToEdit"
++            app:argType="string"
++            app:nullable="false" />
++    </fragment>
++
+     <fragment
+         android:id="@+id/emailMasksSettingsFragment"
+         android:name="org.mozilla.fenix.settings.emailmasks.EmailMasksSettingsFragment"
+diff --git a/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+new file mode 100644
+index 000000000000..6e301873db50
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
+@@ -0,0 +1,49 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<resources>
++    <!-- Preference keys -->
++    <string name="pref_key_quick_dial_mode" translatable="false">pref_key_quick_dial_mode</string>
++    <string name="pref_key_quick_dial_columns" translatable="false">pref_key_quick_dial_columns</string>
++
++    <!-- Customize Homepage settings -->
++    <string name="customize_toggle_quick_dial_mode">Quick Dial Mode</string>
++    <string name="customize_quick_dial_columns_title">Quick Dials per row</string>
++    <string name="customize_quick_dial_columns_dialog_title">Quick Dials per row</string>
++
++    <string-array name="quick_dial_columns_entries">
++        <item>1</item>
++        <item>2</item>
++        <item>3</item>
++        <item>4</item>
++        <item>5</item>
++        <item>6</item>
++        <item>7</item>
++        <item>8</item>
++    </string-array>
++
++    <string-array name="quick_dial_columns_values" translatable="false">
++        <item>1</item>
++        <item>2</item>
++        <item>3</item>
++        <item>4</item>
++        <item>5</item>
++        <item>6</item>
++        <item>7</item>
++        <item>8</item>
++    </string-array>
++
++    <!-- Quick Dial UI -->
++    <string name="quick_dial_add_button">Add Quick Dial</string>
++    <string name="quick_dial_add_dialog_title">Add Quick Dial</string>
++    <string name="quick_dial_edit_title">Edit Quick Dial</string>
++    <string name="quick_dial_name_label">Name</string>
++    <string name="quick_dial_url_label">URL</string>
++    <string name="quick_dial_url_error">Enter a valid URL</string>
++    <string name="quick_dial_save">Save</string>
++    <string name="quick_dial_cancel">Cancel</string>
++    <string name="quick_dial_delete">Delete</string>
++    <string name="quick_dial_back_content_description">Navigate up</string>
++
++</resources>
+diff --git a/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml b/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
+index 1b39442a7cf4..fbdc073eae9e 100644
+--- a/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
++++ b/mobile/android/fenix/app/src/main/res/xml/home_preferences.xml
+@@ -9,6 +9,20 @@
+         android:key="@string/pref_key_wallpapers"
+         android:title="@string/customize_wallpapers" />
+ 
++    <androidx.preference.SwitchPreferenceCompat
++        android:key="@string/pref_key_quick_dial_mode"
++        android:title="@string/customize_toggle_quick_dial_mode" />
++
++    <androidx.preference.ListPreference
++        android:defaultValue="5"
++        android:dialogTitle="@string/customize_quick_dial_columns_dialog_title"
++        android:entries="@array/quick_dial_columns_entries"
++        android:entryValues="@array/quick_dial_columns_values"
++        android:key="@string/pref_key_quick_dial_columns"
++        android:title="@string/customize_quick_dial_columns_title"
++        app:useSimpleSummaryProvider="true" />
++
++
+     <androidx.preference.SwitchPreferenceCompat
+         android:key="@string/pref_key_show_top_sites"
+         android:title="@string/top_sites_toggle_top_recent_sites_4" />
+-- 
+2.53.0
+

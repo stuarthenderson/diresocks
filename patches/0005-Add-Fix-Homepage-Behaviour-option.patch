@@ -1,4 +1,4 @@
-From c45d13df1858b3efd685d58387a991f45c4bf91a Mon Sep 17 00:00:00 2001
+From 56aef50b6d775b5c8feb7fb7087e3c7843567b91 Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 18:02:23 +0000
 Subject: [PATCH 5/5] Add Fix Homepage Behaviour option
@@ -20,10 +20,10 @@ Subject: [PATCH 5/5] Add Fix Homepage Behaviour option
  create mode 100644 mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/quickdial/HomepageNavigationTarget.kt
 
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
-index 0cb09f207056..3b4c501c6f37 100644
+index 96b3c8c847b5..5e1db25b43fd 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
-@@ -191,6 +191,7 @@ import org.mozilla.fenix.browser.store.BrowserScreenStore
+@@ -193,6 +193,7 @@ import org.mozilla.fenix.browser.store.BrowserScreenStore
  import org.mozilla.fenix.browser.tabstrip.TabStrip
  import org.mozilla.fenix.browser.tabstrip.ext.handleTabStripLastTabClosed
  import org.mozilla.fenix.components.AppStore
@@ -31,7 +31,7 @@ index 0cb09f207056..3b4c501c6f37 100644
  import org.mozilla.fenix.components.FenixAutocompletePrompt
  import org.mozilla.fenix.components.FenixEmailMaskPrompt
  import org.mozilla.fenix.components.FenixSuggestStrongPasswordPrompt
-@@ -2153,6 +2154,7 @@ abstract class BaseBrowserFragment :
+@@ -2187,6 +2188,7 @@ abstract class BaseBrowserFragment :
      @CallSuper
      override fun onResume() {
          super.onResume()
@@ -39,7 +39,7 @@ index 0cb09f207056..3b4c501c6f37 100644
          val components = requireComponents
  
          val preferredColorScheme = components.core.getPreferredColorScheme()
-@@ -2205,11 +2207,27 @@ abstract class BaseBrowserFragment :
+@@ -2239,11 +2241,27 @@ abstract class BaseBrowserFragment :
  
      @CallSuper
      override fun onBackPressed(): Boolean {
@@ -73,10 +73,10 @@ index 0cb09f207056..3b4c501c6f37 100644
  
      @CallSuper
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
-index 42a5fc80dad6..90b1d1e4010d 100644
+index a27e4cbf0031..bf9bb3f32bc8 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
-@@ -129,6 +129,7 @@ import org.mozilla.fenix.components.toolbar.DisplayActions.AddBookmarkClicked
+@@ -136,6 +136,7 @@ import org.mozilla.fenix.components.toolbar.DisplayActions.AddBookmarkClicked
  import org.mozilla.fenix.components.toolbar.DisplayActions.EditBookmarkClicked
  import org.mozilla.fenix.components.toolbar.DisplayActions.EditShortcutClicked
  import org.mozilla.fenix.components.toolbar.DisplayActions.HomepageClicked
@@ -84,7 +84,7 @@ index 42a5fc80dad6..90b1d1e4010d 100644
  import org.mozilla.fenix.components.toolbar.DisplayActions.MenuClicked
  import org.mozilla.fenix.components.toolbar.DisplayActions.NavigateBackClicked
  import org.mozilla.fenix.components.toolbar.DisplayActions.NavigateBackLongClicked
-@@ -680,7 +681,15 @@ class BrowserToolbarMiddleware(
+@@ -697,7 +698,15 @@ class BrowserToolbarMiddleware(
              }
  
              is HomepageClicked -> {
@@ -163,10 +163,10 @@ index 0cb787fdb0e7..178beb880372 100644
                      if (private) {
                          searchUseCases.newPrivateTabSearch
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-index f479f88bff01..5218633b0ef5 100644
+index 6fea84914c42..e50979b42fdc 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-@@ -162,6 +162,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
+@@ -157,6 +157,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
  import org.mozilla.fenix.home.store.HomepageState
  import org.mozilla.fenix.home.termsofuse.DefaultPrivacyNoticeBannerController
  import org.mozilla.fenix.home.toolbar.DefaultToolbarController
@@ -174,7 +174,7 @@ index f479f88bff01..5218633b0ef5 100644
  import org.mozilla.fenix.home.quickdial.QuickDialItem
  import org.mozilla.fenix.home.toolbar.FenixHomeToolbar
  import org.mozilla.fenix.home.toolbar.HomeNavigationBar
-@@ -1333,7 +1334,11 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+@@ -1341,7 +1342,11 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
  
      private fun openQuickDial(item: QuickDialItem) {
          val components = requireComponents
@@ -243,7 +243,7 @@ index 000000000000..09bb538d1627
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
-index e0a194db2d52..54c3ca6a6aca 100644
+index ffb0b6965bcb..b0c959273bc3 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
 @@ -79,6 +79,7 @@ import org.mozilla.fenix.components.menu.MenuAccessPoint
@@ -254,7 +254,7 @@ index e0a194db2d52..54c3ca6a6aca 100644
  import org.mozilla.fenix.home.goBackFromHomepage
  import org.mozilla.fenix.home.goForwardFromHomepage
  import org.mozilla.fenix.home.privatebrowsing.controller.PrivateBrowsingController
-@@ -238,6 +239,7 @@ class BrowserToolbarMiddleware(
+@@ -233,6 +234,7 @@ class BrowserToolbarMiddleware(
              }
  
              is TabCounterClicked -> {
@@ -262,7 +262,7 @@ index e0a194db2d52..54c3ca6a6aca 100644
                  navController.nav(
                      R.id.homeFragment,
                      NavGraphDirections.actionGlobalTabManagementFragment(
-@@ -251,10 +253,12 @@ class BrowserToolbarMiddleware(
+@@ -246,10 +248,12 @@ class BrowserToolbarMiddleware(
                  next(action)
              }
              is AddNewTab -> {
@@ -305,10 +305,10 @@ index 84f698da6ac1..03f689f322b7 100644
                  searchTermOrURL = appendSearchAttributionToUrlIfNeeded(topSite.url),
                  newTab = false,
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
-index 5d82b5bf0d5f..e748088329fb 100644
+index feddeda5c6a5..9b42ee0dd0cb 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
-@@ -249,6 +249,14 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
+@@ -258,6 +258,14 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
              }
          }
  
@@ -324,10 +324,10 @@ index 5d82b5bf0d5f..e748088329fb 100644
          updateQuickDialDependentPreferences(
              quickDialEnabled = fenixSettings.quickDialModeEnabled,
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-index 75f437375574..8483061d6f12 100644
+index c77d3d0c8a50..a8621860f249 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-@@ -323,6 +323,12 @@ class Settings(
+@@ -324,6 +324,12 @@ class Settings(
      val quickDialColumnsCount: Int
          get() = quickDialColumns.toIntOrNull()?.coerceIn(1, 8) ?: 5
  

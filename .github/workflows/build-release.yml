@@ -16,7 +16,7 @@ on:
         required: false
         default: false
       release_tag:
-        description: "Release tag name when publish_release is checked (e.g. v161.0.1-1)"
+        description: "Release tag name when publish_release is checked (e.g. v162.0-1)"
         required: false
         default: ""
 
@@ -206,7 +206,7 @@ jobs:
           mk_add_options MOZ_OBJDIR=${{ github.workspace }}/objdir-frontend
           EOF
 
-          JDK_DIR="$(find "$MOZBUILD_STATE_PATH/jdk" -maxdepth 2 -type d -name 'jdk-*' | sort | tail -n 1)"
+          JDK_DIR="$(find "$MOZBUILD_STATE_PATH/jdk" -maxdepth 2 -type d -name 'jdk-*' | sort -V | tail -n 1)"
           if [[ -n "$JDK_DIR" && -x "$JDK_DIR/bin/java" ]]; then
             echo "JAVA_HOME=$JDK_DIR" >> "$GITHUB_ENV"
             echo "$JDK_DIR/bin" >> "$GITHUB_PATH"

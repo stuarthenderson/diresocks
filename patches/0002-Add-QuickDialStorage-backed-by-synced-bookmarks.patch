@@ -1,4 +1,4 @@
-From 47fcc893415b7e03a29314784fd5d01505ed986f Mon Sep 17 00:00:00 2001
+From d248b3e9ea65b58247d6555d1887fbb1dbf392bf Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 17:56:52 +0000
 Subject: [PATCH 2/5] Add QuickDialStorage backed by synced bookmarks
@@ -14,10 +14,10 @@ Subject: [PATCH 2/5] Add QuickDialStorage backed by synced bookmarks
  create mode 100644 mobile/android/fenix/app/src/test/java/org/mozilla/fenix/home/quickdial/QuickDialStorageTest.kt
 
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
-index f41f6dcd029d..3fb96c265d1b 100644
+index 6d425f1a1102..6fc489c2060b 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
-@@ -565,6 +565,10 @@ class Core(
+@@ -573,6 +573,10 @@ class Core(
      val bookmarksStorage: PlacesBookmarksStorage
          get() = lazyBookmarksStorage.value
  

@@ -1,4 +1,4 @@
-From 4aae25bf41b2d087ab2a3bf6f70f58422d31a14c Mon Sep 17 00:00:00 2001
+From 41c184e70523764c32ce2e28a40420098f9339d8 Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 17:57:55 +0000
 Subject: [PATCH 3/5] Add Quick Dial Mode settings, Homepage grid, and Edit
@@ -23,18 +23,18 @@ Subject: [PATCH 3/5] Add Quick Dial Mode settings, Homepage grid, and Edit
  create mode 100644 mobile/android/fenix/app/src/main/res/values/quick_dial_strings.xml
 
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-index e0188e39be22..f479f88bff01 100644
+index 9ea2f90b35de..6fea84914c42 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-@@ -83,6 +83,7 @@ import mozilla.components.feature.top.sites.presenter.DefaultTopSitesPresenter
+@@ -78,6 +78,7 @@ import mozilla.components.feature.tab.collections.TabCollection
+ import mozilla.components.feature.top.sites.presenter.DefaultTopSitesPresenter
  import mozilla.components.lib.state.ext.flow
- import mozilla.components.lib.state.ext.flowScoped
  import mozilla.components.lib.state.ext.observeAsComposableState
 +import mozilla.components.service.fxa.sync.SyncStatusObserver
  import mozilla.components.support.base.feature.UserInteractionHandler
  import mozilla.components.support.base.feature.ViewBoundFeatureWrapper
  import mozilla.components.support.ktx.android.view.createWindowInsetsController
-@@ -161,6 +162,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
+@@ -156,6 +157,7 @@ import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
  import org.mozilla.fenix.home.store.HomepageState
  import org.mozilla.fenix.home.termsofuse.DefaultPrivacyNoticeBannerController
  import org.mozilla.fenix.home.toolbar.DefaultToolbarController
@@ -42,7 +42,7 @@ index e0188e39be22..f479f88bff01 100644
  import org.mozilla.fenix.home.toolbar.FenixHomeToolbar
  import org.mozilla.fenix.home.toolbar.HomeNavigationBar
  import org.mozilla.fenix.home.toolbar.HomeToolbarComposable
-@@ -577,6 +579,25 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+@@ -583,6 +585,25 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
  
          initStoriesState()
          initMessagingFeature(view = view)
@@ -68,7 +68,7 @@ index e0188e39be22..f479f88bff01 100644
          initTopSitesBinding(view = view)
          initRecentTabsListFeature(view = view)
          initPrivacyReportFeature(view = view)
-@@ -996,6 +1017,15 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+@@ -1020,6 +1041,15 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                  onMiddleSearchBarVisibilityChanged = { isVisible ->
                      toolbarView.updateAddressBarVisibility(!isVisible)
                  },
@@ -84,7 +84,7 @@ index e0188e39be22..f479f88bff01 100644
                  modifier =
                      Modifier.thenConditional(Modifier.verticalFadingEdges(HOMEPAGE_EDGE_FADE_LENGTH)) {
                          fadeContentEdges
-@@ -1290,11 +1320,41 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+@@ -1298,11 +1328,41 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
  
          evaluateMessagesForMicrosurvey(components)
  
@@ -1034,28 +1034,28 @@ index 000000000000..1d64948ae41f
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
-index 0474c31fc027..f2fadcd71b69 100644
+index 9e15d3fbdfd0..b59d235bd621 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/store/HomepageState.kt
-@@ -98,6 +98,8 @@ internal sealed class HomepageState {
-         val setupChecklistState: SetupChecklistState?,
+@@ -101,6 +101,8 @@ internal sealed class HomepageState {
          override val isSearchInProgress: Boolean,
          val bottomPadding: Int,
+         val sportsWidgetState: SportsWidgetState = SportsWidgetState(),
 +        val quickDialModeEnabled: Boolean = false,
 +        val quickDialColumns: Int = 5,
      ) : HomepageState()
  
      val browsingMode: BrowsingMode
-@@ -213,6 +215,8 @@ internal sealed class HomepageState {
-                         } else {
+@@ -217,6 +219,8 @@ internal sealed class HomepageState {
                              BOTTOM_PADDING_BOTTOM_TOOLBAR
                          },
+                     sportsWidgetState = sportsWidgetState,
 +                    quickDialModeEnabled = settings.quickDialModeEnabled,
 +                    quickDialColumns = settings.quickDialColumnsCount,
                  )
              }
      }
-@@ -220,7 +224,7 @@ internal sealed class HomepageState {
+@@ -224,7 +228,7 @@ internal sealed class HomepageState {
  
  private fun buildHeaderState(settings: Settings) =
      HeaderState(
@@ -1065,7 +1065,7 @@ index 0474c31fc027..f2fadcd71b69 100644
      )
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
-index 56182dfae713..7dcb130ddbfb 100644
+index 08025f68d0e0..70c27ac7772c 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/ui/Homepage.kt
 @@ -23,10 +23,12 @@ import androidx.compose.material3.Surface
@@ -1099,7 +1099,7 @@ index 56182dfae713..7dcb130ddbfb 100644
  import org.mozilla.fenix.home.recentsyncedtabs.view.RecentSyncedTab
  import org.mozilla.fenix.home.recenttabs.RecentTab
  import org.mozilla.fenix.home.recenttabs.interactor.RecentTabInteractor
-@@ -111,6 +117,7 @@ import org.mozilla.fenix.home.ui.HomepageTestTag.HOMEPAGE
+@@ -112,6 +118,7 @@ import org.mozilla.fenix.home.ui.HomepageTestTag.HOMEPAGE
  import org.mozilla.fenix.theme.FirefoxTheme
  import org.mozilla.fenix.trackingprotection.TrackersBlockedCard
  import org.mozilla.fenix.utils.isLargeScreenSize
@@ -1107,7 +1107,7 @@ index 56182dfae713..7dcb130ddbfb 100644
  import org.mozilla.fenix.wallpapers.WallpaperTheme
  
  private const val POPULAR_SITES_TO_SHOW = 8
-@@ -133,6 +140,8 @@ internal fun Homepage(
+@@ -134,6 +141,8 @@ internal fun Homepage(
      onCollectionsMigrationCardAction: (CollectionsMigrationCardAction) -> Unit,
      onTopSitesItemBound: () -> Unit,
      onMiddleSearchBarVisibilityChanged: (isVisible: Boolean) -> Unit,
@@ -1116,7 +1116,7 @@ index 56182dfae713..7dcb130ddbfb 100644
      modifier: Modifier = Modifier,
  ) {
      val scrollState = rememberScrollState()
-@@ -247,6 +256,45 @@ internal fun Homepage(
+@@ -248,6 +257,45 @@ internal fun Homepage(
                                  }
                              }
  
@@ -1162,7 +1162,7 @@ index 56182dfae713..7dcb130ddbfb 100644
                              if (topSiteState != null) {
                                  TopSitesSection(
                                      state = topSiteState,
-@@ -377,6 +425,7 @@ internal fun Homepage(
+@@ -385,6 +433,7 @@ internal fun Homepage(
  
                                  DialogState.Closed -> Unit
                              }
@@ -1171,7 +1171,7 @@ index 56182dfae713..7dcb130ddbfb 100644
                      }
                  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
-index afe47ba11a18..5d82b5bf0d5f 100644
+index f086890b63f2..feddeda5c6a5 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/HomeSettingsFragment.kt
 @@ -11,6 +11,7 @@ import androidx.core.content.edit
@@ -1190,8 +1190,8 @@ index afe47ba11a18..5d82b5bf0d5f 100644
      }
  
      private fun createMetricPreferenceChangeListener(
-@@ -222,4 +224,63 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
-             onPreferenceChangeListener = createMetricPreferenceChangeListener("wrexham_widget")
+@@ -231,4 +233,63 @@ class HomeSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragm
+             }
          }
      }
 +
@@ -1255,10 +1255,10 @@ index afe47ba11a18..5d82b5bf0d5f 100644
 +    }
  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-index 5630e496ee3c..75f437375574 100644
+index 945e1ad34f10..c77d3d0c8a50 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-@@ -305,6 +305,25 @@ class Settings(
+@@ -306,6 +306,25 @@ class Settings(
              default = { homescreenSections[HomeScreenSection.TOP_SITES] == true },
          )
  
@@ -1285,10 +1285,10 @@ index 5630e496ee3c..75f437375574 100644
      var showPrivacyReportFeature by
          booleanPreference(
 diff --git a/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml b/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
-index 05473c29e524..4b57d8f6cc93 100644
+index cb3f6a41b631..d706f481f21c 100644
 --- a/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
 +++ b/mobile/android/fenix/app/src/main/res/navigation/nav_graph.xml
-@@ -141,6 +141,9 @@
+@@ -145,6 +145,9 @@
      <action
          android:id="@+id/action_global_bookmarkEditFragment"
          app:destination="@id/bookmarkEditFragment" />
@@ -1298,7 +1298,7 @@ index 05473c29e524..4b57d8f6cc93 100644
      <action
          android:id="@+id/action_global_addonsManagementFragment"
          app:destination="@id/addons_management_graph" />
-@@ -539,6 +542,15 @@
+@@ -549,6 +552,15 @@
              app:argType="boolean" />
      </fragment>
  

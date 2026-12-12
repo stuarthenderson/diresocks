@@ -186,17 +186,7 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Bootstrap Android Artifact Mode prerequisites
-        run: |
-          set -euo pipefail
-          mkdir -p "$MOZBUILD_STATE_PATH" "$GRADLE_USER_HOME" "$ANDROID_USER_HOME"
-          cd firefox-src
-          ./mach --no-interactive bootstrap \
-            --application-choice=mobile_android_artifact_mode \
-            --no-system-changes \
-            --no-agentic-tools
-
-      - name: Configure mozconfig, JDK, and Gradle properties
+      - name: Configure mozconfig
         run: |
           set -euo pipefail
           cat > "$MOZCONFIG" <<EOF
@@ -206,6 +196,20 @@ jobs:
           mk_add_options MOZ_OBJDIR=${{ github.workspace }}/objdir-frontend
           EOF
 
+      - name: Bootstrap Android Artifact Mode prerequisites
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          mkdir -p "$MOZBUILD_STATE_PATH" "$GRADLE_USER_HOME" "$ANDROID_USER_HOME"
+          cd firefox-src
+          ./mach --no-interactive bootstrap \
+            --application-choice=mobile_android_artifact_mode \
+            --no-agentic-tools
+
+      - name: Configure JDK and Gradle properties
+        run: |
+          set -euo pipefail
           JDK_DIR="$(find "$MOZBUILD_STATE_PATH/jdk" -maxdepth 2 -type d -name 'jdk-*' | sort -V | tail -n 1)"
           if [[ -n "$JDK_DIR" && -x "$JDK_DIR/bin/java" ]]; then
             echo "JAVA_HOME=$JDK_DIR" >> "$GITHUB_ENV"

@@ -40,7 +40,7 @@
 └── README.md
 ```
 
-> **Note:** Patches `0002`–`0005` are completely independent of `0001` (rebranding) and apply cleanly on top of upstream Firefox `162.0` (`FIREFOX-ANDROID_162_0_RELEASE` / `28eab01ab96b`) on their own.
+> **Note:** Patches `0002`–`0005` are completely independent of `0001` (rebranding) and apply cleanly on top of upstream Firefox `162.0.1` (`FIREFOX-ANDROID_162_0_1_RELEASE` / `ce6adfe35a90`) on their own.
 
 ---
 

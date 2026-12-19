@@ -1,4 +1,4 @@
-From 41c184e70523764c32ce2e28a40420098f9339d8 Mon Sep 17 00:00:00 2001
+From de0643f0bd1aff79eba9589aa84ba70ed5f2d8a6 Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 17:57:55 +0000
 Subject: [PATCH 3/5] Add Quick Dial Mode settings, Homepage grid, and Edit
@@ -1255,7 +1255,7 @@ index f086890b63f2..feddeda5c6a5 100644
 +    }
  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-index 945e1ad34f10..c77d3d0c8a50 100644
+index 9190824a6694..92aa2e611bda 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
 @@ -306,6 +306,25 @@ class Settings(

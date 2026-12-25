@@ -1,4 +1,4 @@
-From 4770330f1d16cc8767c95d62dbc7414890cf473f Mon Sep 17 00:00:00 2001
+From dbd16eab814f4537fcb18ebf170d0d272d3b265f Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 17:56:52 +0000
 Subject: [PATCH 2/5] Add QuickDialStorage backed by synced bookmarks
@@ -513,5 +513,5 @@ index 000000000000..ac1ad2c820ae
 +    override fun cancelReads() = Unit
 +}
 -- 
-2.53.0
+2.43.0
 

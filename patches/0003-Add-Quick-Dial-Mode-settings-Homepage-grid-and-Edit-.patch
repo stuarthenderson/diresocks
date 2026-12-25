@@ -1,4 +1,4 @@
-From de0643f0bd1aff79eba9589aa84ba70ed5f2d8a6 Mon Sep 17 00:00:00 2001
+From 4c14b4b0175626f399b065327260c75d8572219f Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 17:57:55 +0000
 Subject: [PATCH 3/5] Add Quick Dial Mode settings, Homepage grid, and Edit
@@ -1395,5 +1395,5 @@ index 1b39442a7cf4..fbdc073eae9e 100644
          android:key="@string/pref_key_show_top_sites"
          android:title="@string/top_sites_toggle_top_recent_sites_4" />
 -- 
-2.53.0
+2.43.0
 

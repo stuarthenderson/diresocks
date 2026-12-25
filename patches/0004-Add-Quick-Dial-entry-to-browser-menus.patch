@@ -1,4 +1,4 @@
-From 315d48897fc0fb2b23dd88299fa37de12a8ac72a Mon Sep 17 00:00:00 2001
+From caa2432538ba9a38ade7707182fd7249f1bc0ef3 Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 18:00:12 +0000
 Subject: [PATCH 4/5] Add Quick Dial entry to browser menus
@@ -250,5 +250,5 @@ index 6e301873db50..06aa6fffcd8e 100644
 +    <string name="quick_dial_added_snackbar">Added to Quick Dial</string>
  </resources>
 -- 
-2.53.0
+2.43.0
 

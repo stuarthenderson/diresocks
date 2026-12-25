@@ -1,4 +1,4 @@
-From c17d6bee477c26b6a1008389635047148c4ba3d4 Mon Sep 17 00:00:00 2001
+From 051d2de8225071f3f091e052865f7db8ab87ef58 Mon Sep 17 00:00:00 2001
 From: Stuart Henderson <app@henderson.scot>
 Date: Tue, 1 Dec 2026 18:02:23 +0000
 Subject: [PATCH 5/5] Add Fix Homepage Behaviour option
@@ -403,5 +403,5 @@ index ac1ad2c820ae..f8d9750a2116 100644
  
  private class InMemoryBookmarksStorage : BookmarksStorage {
 -- 
-2.53.0
+2.43.0
 
